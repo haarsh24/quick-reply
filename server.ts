@@ -1,9 +1,11 @@
 import express from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { generateMoodReplies } from './src/lib/moodreply-engine.js';
 import { generateScenarioSuggestions, type ScenarioIntent } from './src/lib/scenario-engine.js';
+import { TOOL_ROUTES, findToolByPath, type ToolConfig } from './src/lib/tools-routes.js';
 import { createWorker } from 'tesseract.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -11,8 +13,20 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const CANONICAL_PROD_URL = 'https://www.replytoamessage.space';
 
 app.use(express.json({ limit: '10mb' }));
+
+// Redirect bare apex replytoamessage.space -> https://www.replytoamessage.space (301)
+app.use((req, res, next) => {
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(':')[0]
+    .toLowerCase();
+  if (host === 'replytoamessage.space') {
+    return res.redirect(301, `${CANONICAL_PROD_URL}${req.originalUrl}`);
+  }
+  next();
+});
 
 // Singleton OCR worker promise for fast screenshot analysis
 let ocrWorkerPromise: Promise<any> | null = null;
@@ -218,22 +232,132 @@ app.post('/api/generate-replies', async (req, res) => {
   });
 });
 
-const SEO_PATHS = [
-  '/',
-  '/screenshot-reply-generator',
-  '/hinge-conversation-starters',
-  '/how-to-reply-to-dry-texts',
-  '/double-text-generator',
-  '/polite-work-follow-up',
-];
+const SEO_PATHS = ['/', ...TOOL_ROUTES.map((t) => t.slug)];
 
 function getBaseUrl(req: express.Request): string {
-  if (process.env.APP_URL) {
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+  if (reqHost.includes('replytoamessage.space')) {
+    return CANONICAL_PROD_URL;
+  }
+  if (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL') {
     return process.env.APP_URL.replace(/\/+$/, '');
   }
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
   const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
   return `${proto}://${host}`;
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function injectRouteSeoHtml(html: string, req: express.Request, tool: ToolConfig | null): string {
+  const baseUrl = getBaseUrl(req);
+  const canonicalUrl = `${baseUrl}${tool ? tool.slug : '/'}`;
+  const ogImageUrl = `${baseUrl}/og-card.png`;
+
+  const title = tool
+    ? tool.seoTitle
+    : 'Reply Bro – AI Text Reply & Conversation Starter Generator';
+  const description = tool
+    ? tool.seoDescription
+    : 'Get instant text replies from messages or chat screenshots, plus custom conversation starters and next moves for any scenario.';
+
+  let out = html;
+  out = out.replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtml(title)}</title>`);
+  out = out.replace(
+    /<meta\s+name="description"[\s\S]*?\/>/,
+    `<meta name="description" content="${escapeHtml(description)}" />`
+  );
+  out = out.replace(
+    /<meta\s+property="og:url"[\s\S]*?\/>/,
+    `<meta property="og:url" content="${escapeHtml(canonicalUrl)}" />`
+  );
+  out = out.replace(
+    /<meta\s+property="og:title"[\s\S]*?\/>/,
+    `<meta property="og:title" content="${escapeHtml(title)}" />`
+  );
+  out = out.replace(
+    /<meta\s+property="og:description"[\s\S]*?\/>/,
+    `<meta property="og:description" content="${escapeHtml(description)}" />`
+  );
+  out = out.replace(
+    /<meta\s+property="og:image"[\s\S]*?\/>/,
+    `<meta property="og:image" content="${escapeHtml(ogImageUrl)}" />`
+  );
+  out = out.replace(
+    /<meta\s+name="twitter:title"[\s\S]*?\/>/,
+    `<meta name="twitter:title" content="${escapeHtml(title)}" />`
+  );
+  out = out.replace(
+    /<meta\s+name="twitter:description"[\s\S]*?\/>/,
+    `<meta name="twitter:description" content="${escapeHtml(description)}" />`
+  );
+  out = out.replace(
+    /<meta\s+name="twitter:image"[\s\S]*?\/>/,
+    `<meta name="twitter:image" content="${escapeHtml(ogImageUrl)}" />`
+  );
+
+  // Inject dynamic canonical link right before </head>
+  out = out.replace(
+    '</head>',
+    `  <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />\n  </head>`
+  );
+
+  // Update WebApplication url to match active domain
+  out = out.replace(
+    /"url": "https:\/\/www\.replytoamessage\.space\/"/,
+    `"url": "${escapeHtml(`${baseUrl}/`)}"`
+  );
+
+  if (tool && tool.faqs.length > 0) {
+    const faqJson = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: tool.faqs.map((f) => ({
+        '@type': 'Question',
+        name: f.question,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: f.answer,
+        },
+      })),
+    });
+
+    out = out.replace(
+      /<script id="dynamic-route-faq-ld" type="application\/ld\+json">[\s\S]*?<\/script>/,
+      `<script id="dynamic-route-faq-ld" type="application/ld+json">${faqJson}</script>`
+    );
+
+    const sampleItems = tool.sampleScripts
+      .map((s) => `<li><strong>${escapeHtml(s.situation)}:</strong> ${escapeHtml(s.line)}</li>`)
+      .join('');
+    const faqItems = tool.faqs
+      .map((f) => `<dt>${escapeHtml(f.question)}</dt><dd>${escapeHtml(f.answer)}</dd>`)
+      .join('');
+    const relatedLinks = tool.relatedSlugs
+      .map((slug) => {
+        const rel = findToolByPath(slug);
+        return rel ? `<a href="${escapeHtml(rel.slug)}">${escapeHtml(rel.navLabel)}</a>` : '';
+      })
+      .filter(Boolean)
+      .join(' · ');
+
+    const ssrFallback = `<div id="root"><main style="max-width:760px;margin:0 auto;padding:24px;font-family:sans-serif;color:#fff;background:#121212;"><h1>${escapeHtml(tool.headline)}</h1><p>${escapeHtml(tool.subheadline)}</p><h2>Example Replies &amp; Openers</h2><ul>${sampleItems}</ul><h2>Frequently Asked Questions</h2><dl>${faqItems}</dl><nav>${relatedLinks}</nav></main></div>`;
+    out = out.replace('<div id="root"></div>', ssrFallback);
+  } else {
+    const homeNav = TOOL_ROUTES.map(
+      (t) => `<a href="${escapeHtml(t.slug)}">${escapeHtml(t.navLabel)}</a>`
+    ).join(' · ');
+    const homeSsr = `<div id="root"><main style="max-width:760px;margin:0 auto;padding:24px;font-family:sans-serif;color:#fff;background:#121212;"><h1>Reply Bro – Smart Text Reply &amp; Conversation Starter Generator</h1><p>Paste a message, upload a chat screenshot, or describe any scenario to get 5 natural replies and conversation starters.</p><nav>${homeNav}</nav></main></div>`;
+    out = out.replace('<div id="root"></div>', homeSsr);
+  }
+
+  return out;
 }
 
 app.get('/robots.txt', (req, res) => {
@@ -262,9 +386,13 @@ app.get('/sitemap.xml', (req, res) => {
 
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    const distDir = path.resolve(__dirname, 'dist');
+    const prodTemplate = fs.readFileSync(path.join(distDir, 'index.html'), 'utf-8');
+    app.use(express.static(distDir, { index: false }));
     app.get('*', (req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      const tool = findToolByPath(req.path);
+      const html = injectRouteSeoHtml(prodTemplate, req, tool);
+      res.status(200).set({ 'Content-Type': 'text/html' }).send(html);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
@@ -272,6 +400,24 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET') return next();
+      const reqPath = req.path;
+      const tool = findToolByPath(reqPath);
+      const isHtmlRoute = reqPath === '/' || Boolean(tool);
+      if (!isHtmlRoute) return next();
+
+      try {
+        const rawTemplate = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        const html = injectRouteSeoHtml(transformed, req, tool);
+        return res.status(200).set({ 'Content-Type': 'text/html' }).send(html);
+      } catch (e) {
+        return next(e);
+      }
+    });
+
     app.use(vite.middlewares);
   }
 

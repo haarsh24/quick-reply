@@ -30,6 +30,7 @@ import {
 } from "./lib/gemini.ts";
 import {
   TOOL_ROUTES,
+  PRIMARY_QUICK_TOOLS,
   findToolByPath,
   type ToolConfig,
   type ToolExample,
@@ -135,12 +136,6 @@ const DEFAULT_SEO_TITLE = "Reply Bro – AI Text Reply & Conversation Starter Ge
 const DEFAULT_SEO_DESC =
   "Get instant text replies from messages or chat screenshots, plus custom conversation starters and next moves for any scenario.";
 
-const REPLY_SAMPLES = [
-  { label: "\"haha\"", text: "haha", tone: "witty" },
-  { label: "\"we need to talk\"", text: "we need to talk", tone: "casual" },
-  { label: "\"free this weekend?\"", text: "free this weekend?", tone: "rizz" },
-];
-
 function updateMetaTag(selector: string, attr: "content" | "href", value: string) {
   const el = document.querySelector(selector);
   if (el) {
@@ -221,7 +216,7 @@ export default function App() {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  // Dynamically update document SEO metadata, canonical URL, and FAQPage JSON-LD
+  // Dynamically update document SEO metadata, canonical URL, og:url, and FAQPage JSON-LD
   useEffect(() => {
     const title = currentTool ? currentTool.seoTitle : DEFAULT_SEO_TITLE;
     const desc = currentTool ? currentTool.seoDescription : DEFAULT_SEO_DESC;
@@ -229,6 +224,7 @@ export default function App() {
 
     document.title = title;
     updateMetaTag('meta[name="description"]', "content", desc);
+    updateMetaTag('meta[property="og:url"]', "content", canonicalUrl);
     updateMetaTag('meta[property="og:title"]', "content", title);
     updateMetaTag('meta[property="og:description"]', "content", desc);
     updateMetaTag('meta[name="twitter:title"]', "content", title);
@@ -244,28 +240,46 @@ export default function App() {
 
     const dynamicFaqId = "dynamic-route-faq-ld";
     let scriptEl = document.getElementById(dynamicFaqId) as HTMLScriptElement | null;
-    if (currentTool && currentTool.faqs.length > 0) {
-      if (!scriptEl) {
-        scriptEl = document.createElement("script");
-        scriptEl.id = dynamicFaqId;
-        scriptEl.type = "application/ld+json";
-        document.head.appendChild(scriptEl);
-      }
-      scriptEl.textContent = JSON.stringify({
-        "@context": "https://schema.org",
-        "@type": "FAQPage",
-        mainEntity: currentTool.faqs.map((faq) => ({
-          "@type": "Question",
-          name: faq.question,
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: faq.answer,
-          },
-        })),
-      });
-    } else if (scriptEl) {
-      scriptEl.remove();
+    if (!scriptEl) {
+      scriptEl = document.createElement("script");
+      scriptEl.id = dynamicFaqId;
+      scriptEl.type = "application/ld+json";
+      document.head.appendChild(scriptEl);
     }
+
+    const faqsToUse =
+      currentTool && currentTool.faqs.length > 0
+        ? currentTool.faqs
+        : [
+            {
+              question: "How do I reply to a chat screenshot with Reply Bro?",
+              answer:
+                "Upload or paste a screenshot from iMessage, WhatsApp, Hinge, or Instagram DMs, choose your preferred tone, and receive 5 tailored replies.",
+            },
+            {
+              question: "What is a good opener after matching on Hinge?",
+              answer:
+                "Reference a specific detail from their Hinge prompt or photo with playful curiosity rather than sending a generic hey.",
+            },
+            {
+              question: "How do you reply to a dry text like haha or lol?",
+              answer:
+                "Match their energy with a light, playful tease or pivot cleanly without writing a long paragraph.",
+            },
+          ];
+
+    scriptEl.textContent = JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      mainEntity: faqsToUse.map((faq) => ({
+        "@type": "Question",
+        name: faq.question,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: faq.answer,
+        },
+      })),
+    });
   }, [currentTool]);
 
   useEffect(() => {
@@ -603,13 +617,6 @@ export default function App() {
     if (result && !loading && (message.trim() || image)) {
       void handleGenerate(toneId);
     }
-  };
-
-  const applyReplySample = (sample: (typeof REPLY_SAMPLES)[number]) => {
-    setMessage(sample.text);
-    setSelectedTone(sample.tone);
-    setResult(null);
-    setError(null);
   };
 
   const startEditingReply = (e: React.MouseEvent, idx: number, text: string) => {
@@ -1257,22 +1264,6 @@ export default function App() {
                   )
                 )}
 
-                {!currentTool && activeTab === "reply" && !message && !image && (
-                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-                    <span className="text-xs text-[#8E8E8E] shrink-0">Try:</span>
-                    {REPLY_SAMPLES.map((sample) => (
-                      <button
-                        key={sample.label}
-                        type="button"
-                        onClick={() => applyReplySample(sample)}
-                        className="px-2.5 py-1 min-h-[32px] rounded-lg bg-[#242424] hover:bg-[#2F2F2F] text-xs font-medium text-[#E5E5E5] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
-                      >
-                        {sample.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
                 {/* Input Area */}
                 <div className="flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2">
@@ -1432,11 +1423,7 @@ export default function App() {
                 {/* Primary CTA Row */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <span className="text-xs text-[#B3B3B3]">
-                    {!message.trim() && !image
-                      ? activeTab === "scenario"
-                        ? "Describe a situation or pick a preset above"
-                        : "Paste text, pick a sample, or attach a screenshot"
-                      : activeTab === "scenario"
+                    {activeTab === "scenario"
                       ? scenarioIntent === "starter"
                         ? "Generates 5 conversation starters"
                         : "Generates 5 next-move messages"
@@ -1772,28 +1759,99 @@ export default function App() {
                 )}
               </AnimatePresence>
 
-              {/* Tool-Specific Concise FAQ Section (SEO & User Help) */}
-              {currentTool && currentTool.faqs.length > 0 && (
-                <section className="pt-4 border-t border-white/[0.08] flex flex-col gap-4">
-                  <h2 className="font-display font-semibold text-base text-white">
-                    Quick Tips
-                  </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {currentTool.faqs.map((faq) => (
-                      <div
-                        key={faq.question}
-                        className="bg-[#181818] rounded-xl p-4 border border-white/[0.06] flex flex-col gap-1.5"
-                      >
-                        <h3 className="text-sm font-semibold text-white">
-                          {faq.question}
-                        </h3>
-                        <p className="text-xs text-[#B3B3B3] leading-relaxed">
-                          {faq.answer}
-                        </p>
+              {/* Tool-Specific Copy-Paste Scripts, Tips & Cross-Links (SEO + User Help) */}
+              {currentTool && (
+                <div className="pt-4 border-t border-white/[0.08] flex flex-col gap-6">
+                  {currentTool.sampleScripts.length > 0 && (
+                    <section className="flex flex-col gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="font-display font-semibold text-base text-white">
+                          Copy-Paste Examples
+                        </h2>
+                        <span className="text-xs text-[#8E8E8E]">Tap any example to copy</span>
                       </div>
-                    ))}
-                  </div>
-                </section>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {currentTool.sampleScripts.map((sample, sIdx) => (
+                          <button
+                            key={sample.situation}
+                            type="button"
+                            onClick={() => copyToClipboard(sample.line, 100 + sIdx)}
+                            className="text-left bg-[#181818] hover:bg-[#222222] rounded-xl p-4 border border-white/[0.06] flex flex-col gap-1.5 transition-colors"
+                          >
+                            <span className="text-xs text-[#8E8E8E]">{sample.situation}</span>
+                            <span className="text-sm font-medium text-white leading-snug">
+                              &ldquo;{sample.line}&rdquo;
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {currentTool.avoidTips.length > 0 && (
+                    <section className="bg-[#181818] rounded-xl p-4 border border-white/[0.06] flex flex-col gap-2">
+                      <h2 className="font-display font-semibold text-sm text-white">
+                        What to Avoid
+                      </h2>
+                      <ul className="flex flex-col gap-1.5 text-xs text-[#B3B3B3] list-disc list-inside">
+                        {currentTool.avoidTips.map((tip) => (
+                          <li key={tip}>{tip}</li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {currentTool.faqs.length > 0 && (
+                    <section className="flex flex-col gap-3">
+                      <h2 className="font-display font-semibold text-base text-white">
+                        Quick Tips &amp; FAQ
+                      </h2>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {currentTool.faqs.map((faq) => (
+                          <div
+                            key={faq.question}
+                            className="bg-[#181818] rounded-xl p-4 border border-white/[0.06] flex flex-col gap-1.5"
+                          >
+                            <h3 className="text-sm font-semibold text-white">
+                              {faq.question}
+                            </h3>
+                            <p className="text-xs text-[#B3B3B3] leading-relaxed">
+                              {faq.answer}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {currentTool.relatedSlugs.length > 0 && (
+                    <section className="flex flex-col gap-2.5">
+                      <h2 className="font-display font-semibold text-sm text-[#B3B3B3]">
+                        Related Tools
+                      </h2>
+                      <div className="flex flex-wrap gap-2">
+                        {currentTool.relatedSlugs.map((slug) => {
+                          const rel = findToolByPath(slug);
+                          if (!rel) return null;
+                          return (
+                            <a
+                              key={rel.slug}
+                              href={rel.slug}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                navigateToTool(rel);
+                              }}
+                              className="px-3 py-1.5 min-h-[36px] rounded-lg bg-[#181818] hover:bg-[#242424] border border-white/[0.06] text-xs font-medium text-[#E5E5E5] flex items-center gap-1 transition-colors"
+                            >
+                              <span>{rel.navLabel}</span>
+                              <ArrowUpRight className="w-3 h-3 text-[#1DB954]" />
+                            </a>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+                </div>
               )}
               </div>
             </div>
@@ -1803,7 +1861,7 @@ export default function App() {
           <footer className="mt-8 pt-5 border-t border-white/[0.06] flex flex-col gap-5 pb-4">
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-2 text-xs text-[#8E8E8E]">
               <span className="font-medium text-[#B3B3B3]">Quick tools:</span>
-              {TOOL_ROUTES.map((tool, idx) => {
+              {PRIMARY_QUICK_TOOLS.map((tool, idx) => {
                 const isActive = currentTool?.slug === tool.slug;
                 return (
                   <React.Fragment key={tool.slug}>
@@ -1821,7 +1879,7 @@ export default function App() {
                     >
                       {tool.navLabel}
                     </a>
-                    {idx < TOOL_ROUTES.length - 1 && (
+                    {idx < PRIMARY_QUICK_TOOLS.length - 1 && (
                       <span aria-hidden="true" className="text-white/15">
                         ·
                       </span>
@@ -1848,18 +1906,51 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center justify-center gap-1.5 text-xs text-[#8E8E8E] pt-1">
-              <span>Made with</span>
-              <Heart className="w-3.5 h-3.5 text-[#1DB954] fill-[#1DB954]" aria-label="love" />
-              <span>by</span>
-              <a
-                href="https://www.kumarharsh.in"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-semibold text-white/80 hover:text-[#1DB954] transition-colors underline decoration-white/20 underline-offset-4"
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-[#8E8E8E] pt-1">
+              <div className="flex items-center gap-1.5">
+                <span>Made with</span>
+                <Heart className="w-3.5 h-3.5 text-[#1DB954] fill-[#1DB954]" aria-label="love" />
+                <span>by</span>
+                <a
+                  href="https://www.kumarharsh.in"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-white/80 hover:text-[#1DB954] transition-colors underline decoration-white/20 underline-offset-4"
+                >
+                  Harsh
+                </a>
+              </div>
+              <span aria-hidden="true" className="text-white/15">
+                ·
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const shareUrl = window.location.href;
+                  if (canNativeShare) {
+                    try {
+                      await navigator.share({
+                        title: document.title,
+                        url: shareUrl,
+                      });
+                      return;
+                    } catch {
+                      // Fall back to copy
+                    }
+                  }
+                  const ok = await copyTextSafely(shareUrl);
+                  if (ok) {
+                    setCopiedBanner("Link copied");
+                    setTimeout(() => {
+                      setCopiedBanner((prev) => (prev === "Link copied" ? null : prev));
+                    }, 2400);
+                  }
+                }}
+                className="inline-flex items-center gap-1 text-[#8E8E8E] hover:text-white transition-colors"
               >
-                Harsh
-              </a>
+                <Share2 className="w-3 h-3" />
+                <span>Share</span>
+              </button>
             </div>
           </footer>
         </div>
