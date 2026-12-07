@@ -15,6 +15,10 @@ import {
   RotateCcw,
   ArrowUpRight,
   ChevronLeft,
+  ClipboardPaste,
+  Pencil,
+  History,
+  Share2,
 } from "lucide-react";
 import {
   TONES,
@@ -32,6 +36,7 @@ import {
 } from "./lib/tools-routes.ts";
 import {
   copyTextSafely,
+  readClipboardTextSafely,
   prepareScreenshotImage,
 } from "./lib/browser-utils.ts";
 
@@ -130,6 +135,12 @@ const DEFAULT_SEO_TITLE = "Reply Bro – AI Text Reply & Conversation Starter Ge
 const DEFAULT_SEO_DESC =
   "Get instant text replies from messages or chat screenshots, plus custom conversation starters and next moves for any scenario.";
 
+const REPLY_SAMPLES = [
+  { label: "\"haha\"", text: "haha", tone: "witty" },
+  { label: "\"we need to talk\"", text: "we need to talk", tone: "casual" },
+  { label: "\"free this weekend?\"", text: "free this weekend?", tone: "rizz" },
+];
+
 function updateMetaTag(selector: string, attr: "content" | "href", value: string) {
   const el = document.querySelector(selector);
   if (el) {
@@ -161,6 +172,11 @@ export default function App() {
   const [copiedBanner, setCopiedBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [libraryTab, setLibraryTab] = useState<"saved" | "recent">("saved");
+  const [isInputFocused, setIsInputFocused] = useState(false);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [editingText, setEditingText] = useState("");
+  const [clipboardHint, setClipboardHint] = useState<string | null>(null);
 
   const [savedLines, setSavedLines] = useState<SavedLine[]>(() => {
     try {
@@ -181,6 +197,7 @@ export default function App() {
   });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const mainStageRef = useRef<HTMLElement>(null);
 
@@ -431,6 +448,8 @@ export default function App() {
     }
 
     setResult(null);
+    setEditingIndex(null);
+    setEditingText("");
     setLoading(true);
     setError(null);
 
@@ -449,7 +468,9 @@ export default function App() {
 
       const sessionTitle =
         message.trim().slice(0, 48) ||
-        (data.detectedText ? data.detectedText.slice(0, 48) : "Screenshot analysis");
+        (data.detectedText
+          ? `Screenshot: ${data.detectedText.slice(0, 36)}`
+          : "Screenshot analysis");
 
       const newSession: SessionItem = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -463,7 +484,18 @@ export default function App() {
         createdAt: Date.now(),
       };
 
-      setRecentSessions((prev) => [newSession, ...prev].slice(0, 10));
+      setRecentSessions((prev) => {
+        const filtered = prev.filter(
+          (s) =>
+            !(
+              s.mode === currentMode &&
+              s.intent === scenarioIntent &&
+              s.message === message.trim() &&
+              s.title === sessionTitle
+            )
+        );
+        return [newSession, ...filtered].slice(0, 10);
+      });
 
       setTimeout(() => {
         try {
@@ -528,6 +560,10 @@ export default function App() {
   };
 
   const restoreSession = (session: SessionItem) => {
+    if (currentTool) {
+      window.history.pushState({}, "", "/");
+      setCurrentTool(null);
+    }
     setActiveTab(session.mode);
     setScenarioIntent(session.intent);
     setSelectedTone(session.tone);
@@ -536,10 +572,106 @@ export default function App() {
     setImage(null);
     setImageMimeType(null);
     setResult(session.result);
+    setEditingIndex(null);
+    setEditingText("");
     setError(null);
   };
 
+  const handlePasteButton = async () => {
+    setClipboardHint(null);
+    const text = await readClipboardTextSafely();
+    if (text === null) {
+      textareaRef.current?.focus();
+      setClipboardHint("Tap in the box to paste from your clipboard");
+      setTimeout(() => setClipboardHint(null), 3000);
+      return;
+    }
+    if (!text) {
+      textareaRef.current?.focus();
+      setClipboardHint("Clipboard is empty — type a message or attach a screenshot");
+      setTimeout(() => setClipboardHint(null), 3000);
+      return;
+    }
+    setMessage(text);
+    setResult(null);
+    setError(null);
+  };
+
+  const handleToneSelect = (toneId: string) => {
+    if (toneId === selectedTone) return;
+    setSelectedTone(toneId);
+    if (result && !loading && (message.trim() || image)) {
+      void handleGenerate(toneId);
+    }
+  };
+
+  const applyReplySample = (sample: (typeof REPLY_SAMPLES)[number]) => {
+    setMessage(sample.text);
+    setSelectedTone(sample.tone);
+    setResult(null);
+    setError(null);
+  };
+
+  const startEditingReply = (e: React.MouseEvent, idx: number, text: string) => {
+    e.stopPropagation();
+    setEditingIndex(idx);
+    setEditingText(text);
+  };
+
+  const saveEditedReply = (e?: React.FormEvent | React.MouseEvent, copyAfter = false) => {
+    e?.stopPropagation?.();
+    if (editingIndex === null || !result) return;
+    const trimmed = editingText.trim();
+    if (!trimmed) {
+      setEditingIndex(null);
+      setEditingText("");
+      return;
+    }
+    const updatedReplies = result.replies.map((r, i) =>
+      i === editingIndex ? trimmed : r
+    );
+    setResult({ ...result, replies: updatedReplies });
+    const targetIdx = editingIndex;
+    setEditingIndex(null);
+    setEditingText("");
+    if (copyAfter) {
+      void copyToClipboard(trimmed, targetIdx);
+    }
+  };
+
+  const canNativeShare =
+    typeof navigator !== "undefined" && typeof navigator.share === "function";
+
+  const shareReply = async (e: React.MouseEvent, text: string) => {
+    e.stopPropagation();
+    try {
+      await navigator.share({ text });
+    } catch {
+      // User dismissed share sheet
+    }
+  };
+
+  // Global keyboard shortcuts 1-5 to copy generated options quickly on desktop
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (!result || loading || activeTab === "library" || editingIndex !== null) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+      const num = Number(e.key);
+      if (num >= 1 && num <= Math.min(5, result.replies.length)) {
+        e.preventDefault();
+        void copyToClipboard(result.replies[num - 1], num - 1);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, [result, loading, activeTab, editingIndex]);
+
   const activeToneObj = TONES.find((t) => t.id === selectedTone) || TONES[0];
+  const isReplySidebarActive = (!currentTool && activeTab === "reply") || currentTool?.mode === "reply";
+  const isScenarioSidebarActive = (!currentTool && activeTab === "scenario") || currentTool?.mode === "scenario";
+  const showSplit = activeTab !== "library" && Boolean(result || loading);
 
   return (
     <div className="min-h-[100dvh] bg-black text-white flex flex-col lg:flex-row lg:h-[100dvh] lg:overflow-hidden p-0 lg:p-2 gap-2">
@@ -560,14 +692,14 @@ export default function App() {
             type="button"
             onClick={() => switchTab("reply")}
             className={`w-full flex items-center gap-3.5 px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954] ${
-              !currentTool && activeTab === "reply"
+              isReplySidebarActive
                 ? "bg-[#242424] text-white"
                 : "text-[#B3B3B3] hover:text-white hover:bg-white/[0.04]"
             }`}
           >
             <MessageSquareText
               className={`w-5 h-5 shrink-0 ${
-                !currentTool && activeTab === "reply" ? "text-[#1DB954]" : ""
+                isReplySidebarActive ? "text-[#1DB954]" : ""
               }`}
             />
             <span>Reply to Message</span>
@@ -577,14 +709,14 @@ export default function App() {
             type="button"
             onClick={() => switchTab("scenario")}
             className={`w-full flex items-center gap-3.5 px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954] ${
-              !currentTool && activeTab === "scenario"
+              isScenarioSidebarActive
                 ? "bg-[#242424] text-white"
                 : "text-[#B3B3B3] hover:text-white hover:bg-white/[0.04]"
             }`}
           >
             <Compass
               className={`w-5 h-5 shrink-0 ${
-                !currentTool && activeTab === "scenario" ? "text-[#1DB954]" : ""
+                isScenarioSidebarActive ? "text-[#1DB954]" : ""
               }`}
             />
             <span>Scenario Studio</span>
@@ -687,7 +819,11 @@ export default function App() {
           }}
         />
 
-        <div className="relative max-w-4xl mx-auto px-4 sm:px-8 pt-4 sm:pt-6 flex flex-col gap-6">
+        <div
+          className={`relative mx-auto px-4 sm:px-8 pt-4 sm:pt-6 flex flex-col gap-5 sm:gap-6 transition-[max-width] duration-200 ${
+            showSplit ? "max-w-6xl" : "max-w-4xl"
+          }`}
+        >
           {/* Top Bar */}
           <header className="flex items-center justify-between gap-4 min-h-[48px]">
             <div className="flex items-center gap-3 min-w-0">
@@ -760,6 +896,34 @@ export default function App() {
             )}
           </header>
 
+          {/* Mobile Mode Switcher (< 640px) so Scenario & Starters is always visible at the top */}
+          {!currentTool && activeTab !== "library" && (
+            <div className="flex sm:hidden items-center bg-[#181818] p-1 rounded-full border border-white/[0.08] w-full">
+              <button
+                type="button"
+                onClick={() => switchTab("reply")}
+                className={`flex-1 px-3 py-2 min-h-[40px] rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === "reply"
+                    ? "bg-white text-black"
+                    : "text-[#B3B3B3] hover:text-white"
+                }`}
+              >
+                Reply
+              </button>
+              <button
+                type="button"
+                onClick={() => switchTab("scenario")}
+                className={`flex-1 px-3 py-2 min-h-[40px] rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === "scenario"
+                    ? "bg-white text-black"
+                    : "text-[#B3B3B3] hover:text-white"
+                }`}
+              >
+                Scenario &amp; Starters
+              </button>
+            </div>
+          )}
+
           {currentTool && activeTab !== "library" && (
             <p className="text-sm text-[#B3B3B3] -mt-3 max-w-2xl leading-relaxed">
               {currentTool.subheadline}
@@ -769,116 +933,238 @@ export default function App() {
           {/* LIBRARY VIEW */}
           {activeTab === "library" ? (
             <section className="flex flex-col gap-5">
-              <div className="flex items-end justify-between gap-4 border-b border-white/10 pb-4">
-                <div>
-                  <p className="text-xs font-medium text-[#B3B3B3]">
-                    Your personal collection ·{" "}
-                    <span className="tabular-nums">{savedLines.length}</span>{" "}
-                    {savedLines.length === 1 ? "line" : "lines"}
-                  </p>
-                  <p className="text-sm text-[#B3B3B3] mt-1">
-                    Tap any saved message to copy it immediately.
-                  </p>
-                </div>
-                {savedLines.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSavedLines([])}
-                    className="px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold text-[#B3B3B3] hover:text-white hover:bg-white/[0.08] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Clear Saved</span>
-                  </button>
-                )}
+              {/* Mobile/Tablet Saved vs Recent Switcher (Desktop has Recent in sidebar) */}
+              <div className="flex lg:hidden items-center bg-[#181818] p-1 rounded-full border border-white/[0.08] w-full sm:w-auto sm:self-start">
+                <button
+                  type="button"
+                  onClick={() => setLibraryTab("saved")}
+                  className={`flex-1 sm:flex-initial px-4 py-2 min-h-[40px] rounded-full text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                    libraryTab === "saved"
+                      ? "bg-white text-black"
+                      : "text-[#B3B3B3] hover:text-white"
+                  }`}
+                >
+                  <Heart className="w-3.5 h-3.5" />
+                  <span>Saved ({savedLines.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLibraryTab("recent")}
+                  className={`flex-1 sm:flex-initial px-4 py-2 min-h-[40px] rounded-full text-xs font-semibold transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                    libraryTab === "recent"
+                      ? "bg-white text-black"
+                      : "text-[#B3B3B3] hover:text-white"
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Recent ({recentSessions.length})</span>
+                </button>
               </div>
 
-              {savedLines.length === 0 ? (
-                <div className="bg-[#181818] rounded-xl p-10 text-center flex flex-col items-center gap-4 border border-white/[0.06]">
-                  <div className="w-12 h-12 rounded-full bg-[#242424] flex items-center justify-center text-[#B3B3B3]">
-                    <Heart className="w-5 h-5" />
+              {libraryTab === "recent" ? (
+                <div className="flex flex-col gap-4 lg:hidden">
+                  <div className="flex items-end justify-between gap-4 border-b border-white/10 pb-4">
+                    <div>
+                      <p className="text-xs font-medium text-[#B3B3B3]">
+                        Recent sessions ·{" "}
+                        <span className="tabular-nums">{recentSessions.length}</span>
+                      </p>
+                      <p className="text-sm text-[#B3B3B3] mt-1">
+                        Tap any recent mix to reopen and tweak it.
+                      </p>
+                    </div>
+                    {recentSessions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setRecentSessions([])}
+                        className="px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold text-[#B3B3B3] hover:text-white hover:bg-white/[0.08] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear Recent</span>
+                      </button>
+                    )}
                   </div>
-                  <div className="max-w-sm">
-                    <h2 className="font-display font-bold text-base text-white">
-                      No saved lines yet
-                    </h2>
-                    <p className="text-sm text-[#B3B3B3] mt-1">
-                      Generate replies or conversation starters and tap the heart icon on your favorites to keep them here.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => switchTab("scenario")}
-                    className="mt-1 px-6 py-2.5 min-h-[44px] rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-sm font-bold transition-transform active:scale-[0.98]"
-                  >
-                    Try Scenario Studio
-                  </button>
-                </div>
-              ) : (
-                <div className="flex flex-col">
-                  {savedLines.map((item, idx) => (
-                    <div
-                      key={item.id}
-                      onClick={() => copyToClipboard(item.text, idx)}
-                      className="group flex items-center justify-between gap-4 px-3 py-3.5 min-h-[60px] rounded-lg hover:bg-white/[0.07] transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center gap-4 min-w-0 flex-1">
-                        <span className="w-6 text-right text-sm font-mono tabular-nums text-[#B3B3B3] shrink-0">
-                          {String(idx + 1).padStart(2, "0")}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[15px] font-medium text-white leading-snug">
-                            {item.text}
-                          </p>
-                          <p className="text-xs text-[#B3B3B3] mt-1 capitalize">
-                            {item.tone}
-                            {item.hint ? ` · ${item.hint}` : ""} ·{" "}
-                            {item.mode === "scenario" ? "Scenario" : "Reply"}
-                          </p>
-                        </div>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSavedLines((prev) =>
-                              prev.filter((s) => s.id !== item.id)
-                            );
-                          }}
-                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-[#1DB954] hover:bg-white/10 transition-colors"
-                          title="Remove from saved"
-                        >
-                          <Heart className="w-4 h-4 fill-[#1DB954]" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            copyToClipboard(item.text, idx);
-                          }}
-                          className="min-h-[40px] px-3 rounded-full bg-[#242424] hover:bg-[#303030] text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                        >
-                          {copiedIndex === idx ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-[#1DB954]" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5 text-[#B3B3B3]" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
+                  {recentSessions.length === 0 ? (
+                    <div className="bg-[#181818] rounded-xl p-10 text-center flex flex-col items-center gap-4 border border-white/[0.06]">
+                      <div className="w-12 h-12 rounded-full bg-[#242424] flex items-center justify-center text-[#B3B3B3]">
+                        <History className="w-5 h-5" />
+                      </div>
+                      <div className="max-w-sm">
+                        <h2 className="font-display font-bold text-base text-white">
+                          No recent mixes yet
+                        </h2>
+                        <p className="text-sm text-[#B3B3B3] mt-1">
+                          Your generated replies and conversation starters will appear here automatically.
+                        </p>
                       </div>
                     </div>
-                  ))}
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {recentSessions.map((item) => {
+                        const itemAccent = VIBE_ACCENTS[item.tone] || VIBE_ACCENTS.rizz;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => restoreSession(item)}
+                            className="w-full text-left flex items-center gap-3 p-3 rounded-xl bg-[#181818] hover:bg-[#222222] border border-white/[0.06] transition-colors"
+                          >
+                            <div
+                              className={`w-10 h-10 rounded-lg bg-gradient-to-br ${itemAccent.coverBg} shrink-0 flex items-center justify-center text-white`}
+                            >
+                              {item.mode === "scenario" ? (
+                                <Compass className="w-4 h-4" />
+                              ) : (
+                                <MessageSquareText className="w-4 h-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-medium text-white truncate">
+                                {item.title}
+                              </p>
+                              <p className="text-xs text-[#B3B3B3] truncate capitalize mt-0.5">
+                                {item.mode === "scenario"
+                                  ? item.intent === "starter"
+                                    ? "Starter"
+                                    : "Next move"
+                                  : "Reply"}{" "}
+                                · {item.tone} · {item.result.replies.length} tracks
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
+              ) : (
+                <>
+                  <div className="flex items-end justify-between gap-4 border-b border-white/10 pb-4">
+                    <div>
+                      <p className="text-xs font-medium text-[#B3B3B3]">
+                        Your personal collection ·{" "}
+                        <span className="tabular-nums">{savedLines.length}</span>{" "}
+                        {savedLines.length === 1 ? "line" : "lines"}
+                      </p>
+                      <p className="text-sm text-[#B3B3B3] mt-1">
+                        Tap any saved message to copy it immediately.
+                      </p>
+                    </div>
+                    {savedLines.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSavedLines([])}
+                        className="px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold text-[#B3B3B3] hover:text-white hover:bg-white/[0.08] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear Saved</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {savedLines.length === 0 ? (
+                    <div className="bg-[#181818] rounded-xl p-10 text-center flex flex-col items-center gap-4 border border-white/[0.06]">
+                      <div className="w-12 h-12 rounded-full bg-[#242424] flex items-center justify-center text-[#B3B3B3]">
+                        <Heart className="w-5 h-5" />
+                      </div>
+                      <div className="max-w-sm">
+                        <h2 className="font-display font-bold text-base text-white">
+                          No saved lines yet
+                        </h2>
+                        <p className="text-sm text-[#B3B3B3] mt-1">
+                          Generate replies or conversation starters and tap the heart icon on your favorites to keep them here.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => switchTab("scenario")}
+                        className="mt-1 px-6 py-2.5 min-h-[44px] rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-sm font-bold transition-transform active:scale-[0.98]"
+                      >
+                        Try Scenario Studio
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col">
+                      {savedLines.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          onClick={() => copyToClipboard(item.text, idx)}
+                          className="group flex items-center justify-between gap-4 px-3 py-3.5 min-h-[60px] rounded-lg hover:bg-white/[0.07] transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-4 min-w-0 flex-1">
+                            <span className="w-6 text-right text-sm font-mono tabular-nums text-[#B3B3B3] shrink-0">
+                              {String(idx + 1).padStart(2, "0")}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[15px] font-medium text-white leading-snug">
+                                {item.text}
+                              </p>
+                              <p className="text-xs text-[#B3B3B3] mt-1 capitalize">
+                                {item.tone}
+                                {item.hint ? ` · ${item.hint}` : ""} ·{" "}
+                                {item.mode === "scenario" ? "Scenario" : "Reply"}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSavedLines((prev) =>
+                                  prev.filter((s) => s.id !== item.id)
+                                );
+                              }}
+                              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-[#1DB954] hover:bg-white/10 transition-colors"
+                              title="Remove from saved"
+                            >
+                              <Heart className="w-4 h-4 fill-[#1DB954]" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                copyToClipboard(item.text, idx);
+                              }}
+                              className="min-h-[40px] px-3 rounded-full bg-[#242424] hover:bg-[#303030] text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                            >
+                              {copiedIndex === idx ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-[#1DB954]" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5 text-[#B3B3B3]" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </section>
           ) : (
-            <>
+            <div
+              className={
+                showSplit
+                  ? "flex flex-col gap-6 xl:grid xl:grid-cols-12 xl:gap-6 xl:items-start"
+                  : "flex flex-col gap-6"
+              }
+            >
+              <div
+                className={
+                  showSplit
+                    ? "xl:col-span-5 xl:sticky xl:top-6 flex flex-col gap-4"
+                    : "flex flex-col gap-4"
+                }
+              >
               {/* COMPOSER SURFACE */}
               <section
                 onDragOver={(e) => {
@@ -887,7 +1173,7 @@ export default function App() {
                 }}
                 onDragLeave={() => setIsDragging(false)}
                 onDrop={handleDrop}
-                className={`bg-[#181818] rounded-2xl p-4 sm:p-6 flex flex-col gap-5 border transition-colors ${
+                className={`bg-[#181818] rounded-2xl p-4 sm:p-6 flex flex-col gap-4 sm:gap-5 border transition-colors ${
                   isDragging ? "border-[#1DB954]" : "border-white/[0.06]"
                 }`}
               >
@@ -971,6 +1257,22 @@ export default function App() {
                   )
                 )}
 
+                {!currentTool && activeTab === "reply" && !message && !image && (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                    <span className="text-xs text-[#8E8E8E] shrink-0">Try:</span>
+                    {REPLY_SAMPLES.map((sample) => (
+                      <button
+                        key={sample.label}
+                        type="button"
+                        onClick={() => applyReplySample(sample)}
+                        className="px-2.5 py-1 min-h-[32px] rounded-lg bg-[#242424] hover:bg-[#2F2F2F] text-xs font-medium text-[#E5E5E5] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                      >
+                        {sample.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* Input Area */}
                 <div className="flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2">
@@ -996,24 +1298,27 @@ export default function App() {
                   </div>
 
                   <textarea
+                    ref={textareaRef}
                     id="context-input"
                     value={message}
                     onChange={handleTextChange}
                     onPaste={handlePaste}
                     onKeyDown={handleKeyDown}
+                    onFocus={() => setIsInputFocused(true)}
+                    onBlur={() => setIsInputFocused(false)}
                     placeholder={
                       currentTool
                         ? currentTool.placeholder
                         : activeTab === "scenario"
                         ? "Example: Matched on Hinge, they love matcha and travel, want a smooth opener that isn't boring..."
-                        : "Paste what they texted you here..."
+                        : "Paste what they texted you here (or attach a screenshot below)..."
                     }
-                    rows={4}
-                    className="w-full min-h-[116px] bg-[#121212] border border-white/[0.08] focus:border-[#1DB954]/70 rounded-xl p-4 text-base text-white placeholder:text-white/30 resize-y outline-none transition-colors leading-relaxed appearance-none"
+                    rows={3}
+                    className="w-full min-h-[92px] sm:min-h-[116px] bg-[#121212] border border-white/[0.08] focus:border-[#1DB954]/70 rounded-xl p-3.5 sm:p-4 text-base text-white placeholder:text-white/30 resize-y outline-none transition-colors leading-relaxed appearance-none"
                   />
 
-                  {/* Screenshot Attachment Row */}
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  {/* Screenshot & Paste Action Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <input
                       type="file"
                       ref={fileInputRef}
@@ -1022,79 +1327,96 @@ export default function App() {
                       className="hidden"
                     />
 
-                    {!image ? (
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="px-3.5 py-2 min-h-[40px] rounded-lg bg-[#242424] hover:bg-[#2E2E2E] text-xs font-semibold text-[#E5E5E5] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
-                      >
-                        <Upload className="w-4 h-4 text-[#1DB954]" />
-                        <span>
-                          {activeTab === "scenario"
-                            ? "Attach Reference Screenshot (Optional)"
-                            : "Attach Screenshot"}
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-3 p-2 pr-3 rounded-xl bg-[#242424] border border-white/10">
-                        <img
-                          src={`data:${imageMimeType};base64,${image}`}
-                          className="h-12 w-12 object-cover rounded-lg border border-white/10 shrink-0"
-                          alt="Attached conversation screenshot"
-                        />
-                        <div className="flex flex-col min-w-0">
-                          <span className="text-xs font-semibold text-white">
-                            Screenshot ready
-                          </span>
-                          <span className="text-xs text-[#B3B3B3]">
-                            Text will be scanned on generate
-                          </span>
-                        </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!image && !message.trim() && (
                         <button
                           type="button"
-                          onClick={clearImage}
-                          className="min-h-[36px] min-w-[36px] rounded-full hover:bg-white/10 text-[#B3B3B3] hover:text-white flex items-center justify-center transition-colors ml-1"
-                          title="Remove screenshot"
+                          onClick={handlePasteButton}
+                          className="px-3 py-2 min-h-[40px] rounded-lg bg-[#242424] hover:bg-[#2E2E2E] text-xs font-semibold text-[#E5E5E5] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
                         >
-                          <X className="w-4 h-4" />
+                          <ClipboardPaste className="w-3.5 h-3.5 text-[#1DB954]" />
+                          <span>Paste</span>
                         </button>
-                      </div>
-                    )}
+                      )}
+
+                      {!image ? (
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="px-3 py-2 min-h-[40px] rounded-lg bg-[#242424] hover:bg-[#2E2E2E] text-xs font-semibold text-[#E5E5E5] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                        >
+                          <Upload className="w-4 h-4 text-[#1DB954]" />
+                          <span>
+                            {activeTab === "scenario"
+                              ? "Attach Screenshot"
+                              : "Attach Screenshot"}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-3 p-2 pr-3 rounded-xl bg-[#242424] border border-white/10">
+                          <img
+                            src={`data:${imageMimeType};base64,${image}`}
+                            className="h-12 w-12 object-cover rounded-lg border border-white/10 shrink-0"
+                            alt="Attached conversation screenshot"
+                          />
+                          <div className="flex flex-col min-w-0">
+                            <span className="text-xs font-semibold text-white">
+                              Screenshot ready
+                            </span>
+                            <span className="text-xs text-[#B3B3B3]">
+                              Text will be scanned on generate
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={clearImage}
+                            className="min-h-[36px] min-w-[36px] rounded-full hover:bg-white/10 text-[#B3B3B3] hover:text-white flex items-center justify-center transition-colors ml-1"
+                            title="Remove screenshot"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
                     <button
                       type="button"
                       onClick={() => setIsShort(!isShort)}
-                      className={`px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors border whitespace-nowrap shrink-0 ${
+                      className={`px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors border whitespace-nowrap shrink-0 ${
                         isShort
                           ? "bg-white text-black border-white"
                           : "bg-transparent border-white/15 text-[#B3B3B3] hover:text-white hover:border-white/30"
                       }`}
                     >
-                      Short Mode · {isShort ? "On" : "Off"}
+                      Short · {isShort ? "On" : "Off"}
                     </button>
                   </div>
+
+                  {clipboardHint && (
+                    <p className="text-xs text-[#1DB954]">{clipboardHint}</p>
+                  )}
                 </div>
 
-                {/* Vibe Selector */}
-                <div className="flex flex-col gap-2.5 pt-2 border-t border-white/[0.06]">
-                  <div className="flex items-center justify-between">
+                {/* Vibe Selector (Horizontal Swipe Rail on Mobile, Wrap Grid on >= sm) */}
+                <div className="flex flex-col gap-2 pt-2 border-t border-white/[0.06]">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-[#B3B3B3]">
                       Choose your vibe
                     </span>
-                    <span className="text-xs text-[#B3B3B3]">
+                    <span className="text-xs text-[#B3B3B3] truncate">
                       {activeToneObj.label} · {activeToneObj.description}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex sm:flex-wrap gap-2 overflow-x-auto sm:overflow-visible no-scrollbar snap-x snap-mandatory -mx-1 px-1 py-0.5">
                     {TONES.map((tone) => {
                       const active = selectedTone === tone.id;
                       return (
                         <button
                           key={tone.id}
                           type="button"
-                          onClick={() => setSelectedTone(tone.id)}
-                          className={`px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954] ${
+                          onClick={() => handleToneSelect(tone.id)}
+                          className={`snap-start px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954] ${
                             active
                               ? "bg-[#1DB954] text-black font-bold"
                               : "bg-[#242424] text-[#E5E5E5] hover:bg-[#2F2F2F]"
@@ -1110,7 +1432,11 @@ export default function App() {
                 {/* Primary CTA Row */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <span className="text-xs text-[#B3B3B3]">
-                    {activeTab === "scenario"
+                    {!message.trim() && !image
+                      ? activeTab === "scenario"
+                        ? "Describe a situation or pick a preset above"
+                        : "Paste text, pick a sample, or attach a screenshot"
+                      : activeTab === "scenario"
                       ? scenarioIntent === "starter"
                         ? "Generates 5 conversation starters"
                         : "Generates 5 next-move messages"
@@ -1156,6 +1482,15 @@ export default function App() {
                   {error}
                 </div>
               )}
+              </div>
+
+              <div
+                className={
+                  showSplit
+                    ? "xl:col-span-7 flex flex-col gap-6"
+                    : "flex flex-col gap-6"
+                }
+              >
 
               {/* Loading Skeleton (Spotify Tracklist Geometry) */}
               {loading && (
@@ -1266,6 +1601,7 @@ export default function App() {
 
                       <span className="hidden sm:inline text-xs text-[#B3B3B3]">
                         Click any line to copy
+                        <span className="hidden lg:inline"> · Keys 1–5</span>
                       </span>
                     </div>
 
@@ -1274,15 +1610,28 @@ export default function App() {
                       {result.replies.map((reply, idx) => {
                         const saved = isLineSaved(reply);
                         const hint = result.strategyLabels?.[idx];
+                        const isEditing = editingIndex === idx;
                         return (
                           <div
                             key={`${idx}-${reply.slice(0, 12)}`}
-                            onClick={() => copyToClipboard(reply, idx)}
-                            className="group flex items-center justify-between gap-4 px-3 py-3.5 min-h-[64px] rounded-lg hover:bg-white/[0.07] active:scale-[0.995] transition-all cursor-pointer"
+                            className="group flex items-center justify-between gap-3 sm:gap-4 px-2.5 sm:px-3 py-3.5 min-h-[64px] rounded-lg hover:bg-white/[0.07] active:scale-[0.995] transition-all"
                           >
-                            <div className="flex items-start sm:items-center gap-4 min-w-0 flex-1">
+                            <div
+                              role={isEditing ? undefined : "button"}
+                              tabIndex={isEditing ? -1 : 0}
+                              onClick={() => {
+                                if (!isEditing) copyToClipboard(reply, idx);
+                              }}
+                              onKeyDown={(e) => {
+                                if (!isEditing && (e.key === "Enter" || e.key === " ")) {
+                                  e.preventDefault();
+                                  copyToClipboard(reply, idx);
+                                }
+                              }}
+                              className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0 flex-1 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                            >
                               {/* Track Number -> Copy/Play Swap */}
-                              <div className="w-6 flex items-center justify-end shrink-0 pt-0.5 sm:pt-0">
+                              <div className="w-5 sm:w-6 flex items-center justify-end shrink-0 pt-0.5 sm:pt-0">
                                 <span className="text-sm font-mono tabular-nums text-[#B3B3B3] group-hover:hidden">
                                   {String(idx + 1).padStart(2, "0")}
                                 </span>
@@ -1290,59 +1639,131 @@ export default function App() {
                               </div>
 
                               <div className="min-w-0 flex-1">
-                                <p className="text-[15px] sm:text-base font-medium text-white leading-relaxed">
-                                  {reply}
-                                </p>
-                                <p className="text-xs text-[#B3B3B3] mt-1 tabular-nums">
-                                  {hint ? `${hint} · ` : ""}
-                                  {wordCount(reply)} words
-                                </p>
+                                {isEditing ? (
+                                  <div
+                                    className="flex flex-col gap-2"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <input
+                                      type="text"
+                                      value={editingText}
+                                      onChange={(e) => setEditingText(e.target.value)}
+                                      onFocus={() => setIsInputFocused(true)}
+                                      onBlur={() => setIsInputFocused(false)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          e.preventDefault();
+                                          saveEditedReply(e, true);
+                                        } else if (e.key === "Escape") {
+                                          setEditingIndex(null);
+                                          setEditingText("");
+                                        }
+                                      }}
+                                      autoFocus
+                                      className="w-full bg-[#121212] border border-[#1DB954]/60 rounded-lg px-3 py-2 text-base sm:text-sm text-white outline-none"
+                                    />
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => saveEditedReply(e, true)}
+                                        className="px-3 py-1.5 rounded-full bg-[#1DB954] text-black text-xs font-bold"
+                                      >
+                                        Save &amp; Copy
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setEditingIndex(null);
+                                          setEditingText("");
+                                        }}
+                                        className="px-3 py-1.5 rounded-full bg-[#242424] text-[#B3B3B3] hover:text-white text-xs font-semibold"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <p className="text-[15px] sm:text-base font-medium text-white leading-relaxed">
+                                      {reply}
+                                    </p>
+                                    <p className="text-xs text-[#B3B3B3] mt-1 tabular-nums">
+                                      {hint ? `${hint} · ` : ""}
+                                      {wordCount(reply)} words
+                                    </p>
+                                  </>
+                                )}
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={(e) => toggleSaveLine(e, reply, hint)}
-                                className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/10 transition-colors ${
-                                  saved
-                                    ? "text-[#1DB954]"
-                                    : "text-[#B3B3B3] hover:text-white"
-                                }`}
-                                title={saved ? "Remove from saved" : "Save line"}
-                              >
-                                <Heart
-                                  className={`w-4 h-4 ${
-                                    saved ? "fill-[#1DB954]" : ""
-                                  }`}
-                                />
-                              </button>
+                            {!isEditing && (
+                              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => startEditingReply(e, idx, reply)}
+                                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 transition-colors"
+                                  title="Edit line before copying"
+                                  aria-label="Edit line"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
 
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  copyToClipboard(reply, idx);
-                                }}
-                                className={`min-h-[40px] px-3.5 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                                  copiedIndex === idx
-                                    ? "bg-[#1DB954] text-black"
-                                    : "bg-[#242424] text-white hover:bg-[#323232]"
-                                }`}
-                              >
-                                {copiedIndex === idx ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>Copied</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3.5 h-3.5 text-[#B3B3B3]" />
-                                    <span className="hidden sm:inline">Copy</span>
-                                  </>
+                                {canNativeShare && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => shareReply(e, reply)}
+                                    className="sm:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 transition-colors"
+                                    title="Share message"
+                                    aria-label="Share message"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5" />
+                                  </button>
                                 )}
-                              </button>
-                            </div>
+
+                                <button
+                                  type="button"
+                                  onClick={(e) => toggleSaveLine(e, reply, hint)}
+                                  className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full hover:bg-white/10 transition-colors ${
+                                    saved
+                                      ? "text-[#1DB954]"
+                                      : "text-[#B3B3B3] hover:text-white"
+                                  }`}
+                                  title={saved ? "Remove from saved" : "Save line"}
+                                >
+                                  <Heart
+                                    className={`w-4 h-4 ${
+                                      saved ? "fill-[#1DB954]" : ""
+                                    }`}
+                                  />
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    copyToClipboard(reply, idx);
+                                  }}
+                                  className={`min-h-[38px] px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                                    copiedIndex === idx
+                                      ? "bg-[#1DB954] text-black"
+                                      : "bg-[#242424] text-white hover:bg-[#323232]"
+                                  }`}
+                                >
+                                  {copiedIndex === idx ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5 text-[#B3B3B3]" />
+                                      <span>Copy</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -1374,7 +1795,8 @@ export default function App() {
                   </div>
                 </section>
               )}
-            </>
+              </div>
+            </div>
           )}
 
           {/* Secondary Compact Tools Strip + Attribution Footer */}
@@ -1459,10 +1881,12 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Mobile Bottom Navigation Bar (Strictly <= 15% viewport height with iOS safe area) */}
+      {/* Mobile Bottom Navigation Bar (Unifies labels & hides when keyboard input is active) */}
       <nav
         aria-label="Primary Navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 min-h-16 bg-black/95 backdrop-blur-md border-t border-white/10 grid grid-cols-3 items-center px-2 pb-[env(safe-area-inset-bottom)]"
+        className={`lg:hidden fixed bottom-0 inset-x-0 z-40 min-h-16 bg-black/95 backdrop-blur-md border-t border-white/10 grid grid-cols-3 items-center px-1 pb-[env(safe-area-inset-bottom)] transition-transform duration-150 ${
+          isInputFocused ? "translate-y-full pointer-events-none" : "translate-y-0"
+        }`}
       >
         <button
           type="button"
@@ -1472,7 +1896,7 @@ export default function App() {
           }`}
         >
           <MessageSquareText className="w-5 h-5" />
-          <span className="text-[11px] font-medium">Reply</span>
+          <span className="text-[11px] font-medium whitespace-nowrap">Reply</span>
         </button>
 
         <button
@@ -1483,7 +1907,9 @@ export default function App() {
           }`}
         >
           <Compass className="w-5 h-5" />
-          <span className="text-[11px] font-medium">Scenario</span>
+          <span className="text-[10.5px] font-medium whitespace-nowrap">
+            Scenario &amp; Starters
+          </span>
         </button>
 
         <button
@@ -1494,7 +1920,7 @@ export default function App() {
           }`}
         >
           <Library className="w-5 h-5" />
-          <span className="text-[11px] font-medium">
+          <span className="text-[11px] font-medium whitespace-nowrap">
             Saved ({savedLines.length})
           </span>
         </button>

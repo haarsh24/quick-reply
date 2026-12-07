@@ -1318,6 +1318,35 @@ function pickReplies(list: string[], count: number = 5): string[] {
   return copy.slice(0, count);
 }
 
+function getReplyStrategyLabels(patternName: string, tone: string, count: number): string[] {
+  const byPattern: Record<string, string[]> = {
+    anxiety: ["Steady grounding", "Low-pressure check", "Calm anchor", "Gentle perspective", "Safe space"],
+    sadness: ["Warm presence", "Zero pressure", "Real empathy", "Soft check-in", "Steady support"],
+    tired: ["Permission to rest", "Light sign-off", "No-guilt pause", "Easy wrap-up", "Fresh tomorrow"],
+    achievement: ["Match the hype", "Genuine credit", "Celebration cue", "Warm high-five", "Keep momentum"],
+    romance: ["Warm signal", "Playful spark", "Confident pull", "Easy escalation", "Light banter"],
+    conflict: ["Calm de-escalation", "Direct clarity", "Zero drama", "Open listen", "Clean reset"],
+    plans: ["Lock it in", "Easy alignment", "Clear timing", "Low-friction yes", "Forward move"],
+    dry_text: ["Playful call-out", "Match & pivot", "Unbothered hook", "Light tease", "Easy spark"],
+    screenshot: ["Contextual hook", "Smooth pivot", "Natural read", "Banter opener", "Direct next"],
+  };
+
+  const byTone: Record<string, string[]> = {
+    rizz: ["Smooth confidence", "Effortless pull", "Playful tease", "Direct lead", "Cool charm"],
+    flirty: ["Playful spark", "Warm charm", "Light tension", "Sweet hook", "Teasing invite"],
+    witty: ["Dry humor", "Sharp angle", "Clever pivot", "Observant cut", "Crisp comeback"],
+    funny: ["Light comedy", "Playful bit", "Punchy hook", "Relatable laugh", "Quick levity"],
+    corporate: ["Crisp & clear", "Action-oriented", "Polite boundary", "Aligned step", "Time-respectful"],
+    comfort: ["Warm reassurance", "Gentle care", "Zero pressure", "Grounded check", "Safe support"],
+    roast: ["Playful jab", "Friendly banter", "Light call-out", "Teasing comeback", "Mock shock"],
+    friendly: ["Warm energy", "Positive vibe", "Open invite", "Kind check-in", "Easy rapport"],
+    casual: ["Chill response", "Natural flow", "Low-effort", "Relaxed check", "Easy reply"],
+  };
+
+  const labels = byPattern[patternName] || byTone[tone] || byTone.casual;
+  return Array.from({ length: count }, (_, i) => labels[i % labels.length]);
+}
+
 export function generateMoodReplies(
   rawInput: string,
   tone: string = 'casual',
@@ -1338,13 +1367,14 @@ export function generateMoodReplies(
     matchedPattern.replies.casual || 
     DEFAULT_PATTERN.replies.casual;
 
-  const replies = toneRepliesFn(subject, message, isShort);
+  const replies = pickReplies(toneRepliesFn(subject, message, isShort), 5);
   const contextAnalysis = matchedPattern.contextReading(subject, message);
 
   return {
     tone: normalizedTone,
     contextAnalysis,
-    replies: pickReplies(replies, 5),
+    replies,
+    strategyLabels: getReplyStrategyLabels(matchedPattern.name, normalizedTone, replies.length),
     detectedText,
     engine: detectedText ? 'ocr-nlp' : 'contextual-nlp'
   };

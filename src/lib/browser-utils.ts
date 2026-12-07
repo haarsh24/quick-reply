@@ -41,6 +41,21 @@ export async function copyTextSafely(text: string): Promise<boolean> {
   }
 }
 
+/**
+ * Safely reads plain text from clipboard when browser permissions permit.
+ */
+export async function readClipboardTextSafely(): Promise<string | null> {
+  if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
+    return null;
+  }
+  try {
+    const text = await navigator.clipboard.readText();
+    return text?.trim() ? text : "";
+  } catch {
+    return null;
+  }
+}
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
