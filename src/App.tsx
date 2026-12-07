@@ -512,10 +512,12 @@ export default function App() {
       });
 
       setTimeout(() => {
-        try {
-          resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        } catch {
-          resultsRef.current?.scrollIntoView();
+        if (window.innerWidth < 1280) {
+          try {
+            resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+          } catch {
+            resultsRef.current?.scrollIntoView();
+          }
         }
       }, 80);
     } catch (err: any) {
@@ -816,7 +818,7 @@ export default function App() {
       {/* Main Spotify Stage */}
       <main
         ref={mainStageRef}
-        className="flex-1 bg-[#121212] lg:rounded-xl relative overflow-y-auto pb-28 lg:pb-12"
+        className="flex-1 min-w-0 bg-[#121212] lg:rounded-xl relative overflow-y-auto overflow-x-clip pb-28 lg:pb-12"
       >
         {/* Atmospheric Mood Gradient */}
         <div
@@ -1092,22 +1094,25 @@ export default function App() {
                       </button>
                     </div>
                   ) : (
-                    <div className="flex flex-col">
+                    <div className="flex flex-col gap-3 sm:gap-0">
                       {savedLines.map((item, idx) => (
                         <div
                           key={item.id}
                           onClick={() => copyToClipboard(item.text, idx)}
-                          className="group flex items-center justify-between gap-4 px-3 py-3.5 min-h-[60px] rounded-lg hover:bg-white/[0.07] transition-colors cursor-pointer"
+                          className="group flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 p-4 sm:px-3 sm:py-3.5 min-h-[60px] rounded-2xl sm:rounded-lg bg-[#181818] sm:bg-transparent border border-white/[0.06] sm:border-0 hover:bg-[#202020] sm:hover:bg-white/[0.07] transition-colors cursor-pointer"
                         >
-                          <div className="flex items-center gap-4 min-w-0 flex-1">
-                            <span className="w-6 text-right text-sm font-mono tabular-nums text-[#B3B3B3] shrink-0">
+                          <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0 flex-1">
+                            <span className="hidden sm:inline-block w-6 text-right text-sm font-mono tabular-nums text-[#B3B3B3] shrink-0">
                               {String(idx + 1).padStart(2, "0")}
                             </span>
                             <div className="min-w-0 flex-1">
-                              <p className="text-[15px] font-medium text-white leading-snug">
+                              <p className="text-[15px] font-medium text-white leading-relaxed sm:leading-snug break-words">
                                 {item.text}
                               </p>
-                              <p className="text-xs text-[#B3B3B3] mt-1 capitalize">
+                              <p className="text-xs text-[#B3B3B3] mt-1.5 sm:mt-1 capitalize tabular-nums">
+                                <span className="sm:hidden font-mono">
+                                  {String(idx + 1).padStart(2, "0")} ·{" "}
+                                </span>
                                 {item.tone}
                                 {item.hint ? ` · ${item.hint}` : ""} ·{" "}
                                 {item.mode === "scenario" ? "Scenario" : "Reply"}
@@ -1115,7 +1120,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pt-2.5 sm:pt-0 border-t border-white/[0.06] sm:border-0">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1124,8 +1129,9 @@ export default function App() {
                                   prev.filter((s) => s.id !== item.id)
                                 );
                               }}
-                              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-[#1DB954] hover:bg-white/10 transition-colors"
+                              className="min-h-[44px] sm:min-h-[40px] min-w-[44px] sm:min-w-[40px] flex items-center justify-center rounded-full text-[#1DB954] hover:bg-white/10 transition-colors"
                               title="Remove from saved"
+                              aria-label="Remove from saved"
                             >
                               <Heart className="w-4 h-4 fill-[#1DB954]" />
                             </button>
@@ -1135,11 +1141,15 @@ export default function App() {
                                 e.stopPropagation();
                                 copyToClipboard(item.text, idx);
                               }}
-                              className="min-h-[40px] px-3 rounded-full bg-[#242424] hover:bg-[#303030] text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                              className={`min-h-[44px] sm:min-h-[40px] px-5 sm:px-3 rounded-full text-xs font-bold sm:font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                                copiedIndex === idx
+                                  ? "bg-[#1DB954] text-black"
+                                  : "bg-[#242424] hover:bg-[#303030] text-white"
+                              }`}
                             >
                               {copiedIndex === idx ? (
                                 <>
-                                  <Check className="w-3.5 h-3.5 text-[#1DB954]" />
+                                  <Check className="w-3.5 h-3.5" />
                                   <span>Copied</span>
                                 </>
                               ) : (
@@ -1474,27 +1484,27 @@ export default function App() {
               <div
                 className={
                   showSplit
-                    ? "xl:col-span-7 flex flex-col gap-6"
-                    : "flex flex-col gap-6"
+                    ? "xl:col-span-7 min-w-0 flex flex-col gap-6"
+                    : "min-w-0 flex flex-col gap-6"
                 }
               >
 
               {/* Loading Skeleton (Spotify Tracklist Geometry) */}
               {loading && (
                 <section className="flex flex-col gap-4 animate-pulse">
-                  <div className="flex items-center gap-4">
-                    <div className="w-20 h-20 rounded-lg bg-[#242424]" />
-                    <div className="flex flex-col gap-2 flex-1">
+                  <div className="flex items-center gap-3.5 sm:gap-4">
+                    <div className="w-12 h-12 sm:w-20 sm:h-20 rounded-xl sm:rounded-lg bg-[#242424] shrink-0" />
+                    <div className="flex flex-col gap-2 flex-1 min-w-0">
                       <div className="h-3 w-28 bg-[#242424] rounded" />
-                      <div className="h-6 w-56 bg-[#242424] rounded" />
-                      <div className="h-3 w-72 max-w-full bg-[#242424] rounded" />
+                      <div className="h-5 sm:h-6 w-48 sm:w-56 max-w-full bg-[#242424] rounded" />
+                      <div className="hidden sm:block h-3 w-72 max-w-full bg-[#242424] rounded" />
                     </div>
                   </div>
-                  <div className="flex flex-col gap-2">
+                  <div className="flex flex-col gap-3 sm:gap-2">
                     {[1, 2, 3, 4, 5].map((n) => (
                       <div
                         key={n}
-                        className="h-16 rounded-lg bg-[#181818] border border-white/[0.04]"
+                        className="h-28 sm:h-16 rounded-2xl sm:rounded-lg bg-[#181818] border border-white/[0.04]"
                       />
                     ))}
                   </div>
@@ -1511,15 +1521,15 @@ export default function App() {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -8 }}
                     transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                    className="flex flex-col gap-5"
+                    className="flex flex-col gap-4 sm:gap-5 scroll-mt-4"
                   >
-                    {/* Spotify Playlist-Style Header */}
-                    <div className="flex flex-col sm:flex-row sm:items-end gap-5 pt-2">
+                    {/* Compact Mobile Header -> Full Playlist Cover on Tablet/Desktop */}
+                    <div className="flex flex-row items-center sm:items-end gap-3.5 sm:gap-5 pt-1 sm:pt-2">
                       {/* Custom Generative Mix Artwork */}
                       <div
-                        className={`w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-gradient-to-br ${accent.coverBg} border ${accent.coverRing} shrink-0 p-3 flex flex-col justify-between shadow-lg`}
+                        className={`w-12 h-12 sm:w-28 sm:h-28 rounded-xl bg-gradient-to-br ${accent.coverBg} border ${accent.coverRing} shrink-0 p-2 sm:p-3 flex flex-col items-center justify-center sm:items-stretch sm:justify-between shadow-lg`}
                       >
-                        <div className="flex items-center justify-between text-white/80">
+                        <div className="hidden sm:flex items-center justify-between text-white/80">
                           <span className="text-[11px] font-bold tracking-wide uppercase">
                             {result.tone}
                           </span>
@@ -1529,7 +1539,14 @@ export default function App() {
                             <MessageSquareText className="w-4 h-4" />
                           )}
                         </div>
-                        <div>
+                        <div className="sm:hidden text-white">
+                          {currentMode === "scenario" ? (
+                            <Compass className="w-5 h-5" />
+                          ) : (
+                            <MessageSquareText className="w-5 h-5" />
+                          )}
+                        </div>
+                        <div className="hidden sm:block">
                           <p className="font-display font-bold text-sm text-white leading-tight">
                             {accent.label}
                           </p>
@@ -1539,7 +1556,7 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+                      <div className="flex flex-col gap-1 min-w-0 flex-1">
                         <p className="text-xs font-medium text-[#B3B3B3]">
                           {currentMode === "scenario"
                             ? scenarioIntent === "starter"
@@ -1551,24 +1568,24 @@ export default function App() {
                             {result.replies.length} options
                           </span>
                         </p>
-                        <h2 className="font-display font-bold text-2xl sm:text-3xl tracking-tight text-white">
+                        <h2 className="font-display font-bold text-lg sm:text-3xl tracking-tight text-white leading-snug">
                           {result.contextAnalysis || "Ready to send"}
                         </h2>
                         {result.detectedText && (
-                          <p className="text-xs text-[#B3B3B3] mt-1 line-clamp-2">
-                            Read from screenshot: &ldquo;{result.detectedText}&rdquo;
+                          <p className="text-xs text-[#B3B3B3] mt-0.5 line-clamp-2">
+                            From screenshot: &ldquo;{result.detectedText}&rdquo;
                           </p>
                         )}
                       </div>
                     </div>
 
                     {/* Tracklist Action Bar */}
-                    <div className="flex items-center justify-between gap-3 py-1 border-b border-white/10 pb-3">
-                      <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 pb-3">
+                      <div className="flex items-center gap-2 sm:gap-3">
                         <button
                           type="button"
                           onClick={() => handleGenerate()}
-                          className="px-4 py-2 min-h-[40px] rounded-full bg-[#242424] hover:bg-[#2F2F2F] text-xs font-semibold text-white flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                          className="px-4 py-2 min-h-[42px] sm:min-h-[40px] rounded-full bg-[#242424] hover:bg-[#2F2F2F] text-xs font-semibold text-white flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
                         >
                           <Shuffle className="w-3.5 h-3.5 text-[#1DB954]" />
                           <span>New Mix</span>
@@ -1580,20 +1597,23 @@ export default function App() {
                             setIsShort(nextShort);
                             handleGenerate(selectedTone, nextShort);
                           }}
-                          className="px-4 py-2 min-h-[40px] rounded-full bg-transparent hover:bg-white/[0.06] border border-white/15 text-xs font-semibold text-[#E5E5E5] transition-colors whitespace-nowrap shrink-0"
+                          className="px-4 py-2 min-h-[42px] sm:min-h-[40px] rounded-full bg-transparent hover:bg-white/[0.06] border border-white/15 text-xs font-semibold text-[#E5E5E5] transition-colors whitespace-nowrap shrink-0"
                         >
                           {isShort ? "Expand Length" : "Make Shorter"}
                         </button>
                       </div>
 
-                      <span className="hidden sm:inline text-xs text-[#B3B3B3]">
-                        Click any line to copy
-                        <span className="hidden lg:inline"> · Keys 1–5</span>
+                      <span className="text-xs text-[#B3B3B3]">
+                        <span className="sm:hidden">Tap any reply to copy</span>
+                        <span className="hidden sm:inline">
+                          Click any line to copy
+                          <span className="hidden lg:inline"> · Keys 1–5</span>
+                        </span>
                       </span>
                     </div>
 
-                    {/* Track Rows */}
-                    <div className="flex flex-col">
+                    {/* Clean Mobile Cards -> Desktop Spotify Tracklist Rows */}
+                    <div className="flex flex-col gap-3 sm:gap-0">
                       {result.replies.map((reply, idx) => {
                         const saved = isLineSaved(reply);
                         const hint = result.strategyLabels?.[idx];
@@ -1601,7 +1621,7 @@ export default function App() {
                         return (
                           <div
                             key={`${idx}-${reply.slice(0, 12)}`}
-                            className="group flex items-center justify-between gap-3 sm:gap-4 px-2.5 sm:px-3 py-3.5 min-h-[64px] rounded-lg hover:bg-white/[0.07] active:scale-[0.995] transition-all"
+                            className="group flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 p-4 sm:px-3 sm:py-3.5 min-h-[64px] rounded-2xl sm:rounded-lg bg-[#181818] sm:bg-transparent border border-white/[0.06] sm:border-0 hover:bg-[#202020] sm:hover:bg-white/[0.07] transition-colors"
                           >
                             <div
                               role={isEditing ? undefined : "button"}
@@ -1617,8 +1637,8 @@ export default function App() {
                               }}
                               className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0 flex-1 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
                             >
-                              {/* Track Number -> Copy/Play Swap */}
-                              <div className="w-5 sm:w-6 flex items-center justify-end shrink-0 pt-0.5 sm:pt-0">
+                              {/* Track Number -> Copy/Play Swap (Desktop/Tablet) */}
+                              <div className="hidden sm:flex w-6 items-center justify-end shrink-0">
                                 <span className="text-sm font-mono tabular-nums text-[#B3B3B3] group-hover:hidden">
                                   {String(idx + 1).padStart(2, "0")}
                                 </span>
@@ -1628,17 +1648,16 @@ export default function App() {
                               <div className="min-w-0 flex-1">
                                 {isEditing ? (
                                   <div
-                                    className="flex flex-col gap-2"
+                                    className="flex flex-col gap-2.5"
                                     onClick={(e) => e.stopPropagation()}
                                   >
-                                    <input
-                                      type="text"
+                                    <textarea
                                       value={editingText}
                                       onChange={(e) => setEditingText(e.target.value)}
                                       onFocus={() => setIsInputFocused(true)}
                                       onBlur={() => setIsInputFocused(false)}
                                       onKeyDown={(e) => {
-                                        if (e.key === "Enter") {
+                                        if (e.key === "Enter" && !e.shiftKey) {
                                           e.preventDefault();
                                           saveEditedReply(e, true);
                                         } else if (e.key === "Escape") {
@@ -1646,14 +1665,15 @@ export default function App() {
                                           setEditingText("");
                                         }
                                       }}
+                                      rows={2}
                                       autoFocus
-                                      className="w-full bg-[#121212] border border-[#1DB954]/60 rounded-lg px-3 py-2 text-base sm:text-sm text-white outline-none"
+                                      className="w-full bg-[#121212] border border-[#1DB954]/60 rounded-xl px-3 py-2.5 text-base sm:text-sm text-white outline-none resize-none leading-relaxed"
                                     />
                                     <div className="flex items-center gap-2">
                                       <button
                                         type="button"
                                         onClick={(e) => saveEditedReply(e, true)}
-                                        className="px-3 py-1.5 rounded-full bg-[#1DB954] text-black text-xs font-bold"
+                                        className="px-4 py-2 min-h-[40px] rounded-full bg-[#1DB954] text-black text-xs font-bold"
                                       >
                                         Save &amp; Copy
                                       </button>
@@ -1664,7 +1684,7 @@ export default function App() {
                                           setEditingIndex(null);
                                           setEditingText("");
                                         }}
-                                        className="px-3 py-1.5 rounded-full bg-[#242424] text-[#B3B3B3] hover:text-white text-xs font-semibold"
+                                        className="px-4 py-2 min-h-[40px] rounded-full bg-[#242424] text-[#B3B3B3] hover:text-white text-xs font-semibold"
                                       >
                                         Cancel
                                       </button>
@@ -1672,10 +1692,13 @@ export default function App() {
                                   </div>
                                 ) : (
                                   <>
-                                    <p className="text-[15px] sm:text-base font-medium text-white leading-relaxed">
+                                    <p className="text-[15px] sm:text-base font-medium text-white leading-relaxed break-words">
                                       {reply}
                                     </p>
-                                    <p className="text-xs text-[#B3B3B3] mt-1 tabular-nums">
+                                    <p className="text-xs text-[#B3B3B3] mt-1.5 sm:mt-1 tabular-nums">
+                                      <span className="sm:hidden font-mono">
+                                        {String(idx + 1).padStart(2, "0")} ·{" "}
+                                      </span>
                                       {hint ? `${hint} · ` : ""}
                                       {wordCount(reply)} words
                                     </p>
@@ -1685,45 +1708,48 @@ export default function App() {
                             </div>
 
                             {!isEditing && (
-                              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={(e) => startEditingReply(e, idx, reply)}
-                                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 transition-colors"
-                                  title="Edit line before copying"
-                                  aria-label="Edit line"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-
-                                {canNativeShare && (
+                              <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-1.5 shrink-0 pt-2.5 sm:pt-0 border-t border-white/[0.06] sm:border-0">
+                                <div className="flex items-center gap-1 sm:gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={(e) => shareReply(e, reply)}
-                                    className="sm:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 transition-colors"
-                                    title="Share message"
-                                    aria-label="Share message"
+                                    onClick={(e) => startEditingReply(e, idx, reply)}
+                                    className="min-h-[44px] sm:min-h-[38px] min-w-[44px] sm:min-w-[38px] flex items-center justify-center rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 transition-colors"
+                                    title="Edit line before copying"
+                                    aria-label="Edit line"
                                   >
-                                    <Share2 className="w-3.5 h-3.5" />
+                                    <Pencil className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                                   </button>
-                                )}
 
-                                <button
-                                  type="button"
-                                  onClick={(e) => toggleSaveLine(e, reply, hint)}
-                                  className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full hover:bg-white/10 transition-colors ${
-                                    saved
-                                      ? "text-[#1DB954]"
-                                      : "text-[#B3B3B3] hover:text-white"
-                                  }`}
-                                  title={saved ? "Remove from saved" : "Save line"}
-                                >
-                                  <Heart
-                                    className={`w-4 h-4 ${
-                                      saved ? "fill-[#1DB954]" : ""
+                                  <button
+                                    type="button"
+                                    onClick={(e) => toggleSaveLine(e, reply, hint)}
+                                    className={`min-h-[44px] sm:min-h-[38px] min-w-[44px] sm:min-w-[38px] flex items-center justify-center rounded-full hover:bg-white/10 transition-colors ${
+                                      saved
+                                        ? "text-[#1DB954]"
+                                        : "text-[#B3B3B3] hover:text-white"
                                     }`}
-                                  />
-                                </button>
+                                    title={saved ? "Remove from saved" : "Save line"}
+                                    aria-label={saved ? "Remove from saved" : "Save line"}
+                                  >
+                                    <Heart
+                                      className={`w-4 h-4 ${
+                                        saved ? "fill-[#1DB954]" : ""
+                                      }`}
+                                    />
+                                  </button>
+
+                                  {canNativeShare && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => shareReply(e, reply)}
+                                      className="sm:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 transition-colors"
+                                      title="Share message"
+                                      aria-label="Share message"
+                                    >
+                                      <Share2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
 
                                 <button
                                   type="button"
@@ -1731,7 +1757,7 @@ export default function App() {
                                     e.stopPropagation();
                                     copyToClipboard(reply, idx);
                                   }}
-                                  className={`min-h-[38px] px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                                  className={`min-h-[44px] sm:min-h-[38px] px-5 sm:px-3.5 rounded-full text-xs font-bold sm:font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                                     copiedIndex === idx
                                       ? "bg-[#1DB954] text-black"
                                       : "bg-[#242424] text-white hover:bg-[#323232]"
