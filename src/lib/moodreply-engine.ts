@@ -2,7 +2,9 @@ export interface ReplyOutput {
   tone: string;
   contextAnalysis: string;
   replies: string[];
+  strategyLabels?: string[];
   detectedText?: string;
+  mode?: 'reply' | 'scenario';
   engine?: 'gemini-ai' | 'contextual-nlp' | 'ocr-nlp';
 }
 
@@ -921,6 +923,131 @@ const PATTERNS: EmotionPattern[] = [
         "sounds awesome! really looking forward to it",
         "yay! let me know the details and i'll be there!"
       ],
+    }
+  },
+  // 8.5. Dry Texts ("haha", "lol", "k", "cool", "wyd", "idk maybe")
+  {
+    name: 'dry_text',
+    keywords: /^(haha+|hahaha+|lol+|lmao+|k|ok|okay|cool|nice|sure|idk|maybe|wyd|nm|yeah|yep|yup|true|bet|word|aight|fair|idk maybe|we'll see|lol that's crazy|haha yeah)[.!?]*$/i,
+    contextReading: (subject, raw) => `They sent a low-effort dry text ("${raw}") — don't write a paragraph back; either playfully call it out or drop a light hook.`,
+    replies: {
+      witty: (subject, raw, isShort) => isShort ? [
+        "eloquent as always",
+        "careful, don't over-explain",
+        "novel incoming?",
+        "riveting contribution",
+        "high-effort energy"
+      ] : [
+        `wow, careful not to pull a muscle typing all that out`,
+        `truly a Pulitzer-level response. let me take a minute to process "${raw}"`,
+        `love the enthusiasm, really had me on the edge of my seat there`,
+        `i can tell you spent hours crafting "${raw}", i'm honored`,
+        `your texting battery must be at 1% because that was impressively minimal`
+      ],
+      funny: (subject, raw, isShort) => isShort ? [
+        "blink twice if busy",
+        "typing speed record",
+        "did your keyboard break",
+        "wow slow down",
+        "poetry right there"
+      ] : [
+        `slow down Shakespeare, my brain can't handle this many syllables at once`,
+        `blink twice if you're currently fighting off a bear while texting me`,
+        `not "${raw}" doing all the heavy lifting in this conversation right now`,
+        `did your keyboard run out of vowels or are we playing minimal-word bingo?`,
+        `my back hurts a little from carrying this chat, not gonna lie`
+      ],
+      rizz: (subject, raw, isShort) => isShort ? [
+        "say less, literally",
+        "dry texter energy",
+        "talk in person instead",
+        "save words for later",
+        "too busy to type?"
+      ] : [
+        `you're definitely better in person than over text — let's test that theory this week`,
+        `alright, dry-texting champion, what's actually keeping you busy today?`,
+        `i'll let "${raw}" slide only if you're actually funny in real life`,
+        `saving all your good material for when we grab a drink? fair enough`,
+        `short and mysterious, i respect it. what are you getting into tonight?`
+      ],
+      flirty: (subject, raw, isShort) => isShort ? [
+        "make me smile harder",
+        "you're teasing me",
+        "give me more effort",
+        "cute and brief",
+        "try again cutie"
+      ] : [
+        `okay i know you've got better lines than "${raw}" — give me a real one`,
+        `you're making me work for it today huh? good thing i'm patient`,
+        `tell me you're at least smiling behind the screen when you send "${raw}"`,
+        `if you're this quiet over text i'm curious what happens when we actually hang out`,
+        `give me slightly more to work with here and maybe i'll let you buy me coffee`
+      ],
+      casual: (subject, raw, isShort) => isShort ? [
+        "fair enough lol",
+        "busy day over there?",
+        "all good",
+        "what you up to?",
+        "same honestly"
+      ] : [
+        `busy day over there or just zoning out?`,
+        `fair enough lol, what are you getting into the rest of the day?`,
+        `gotcha, anyway how's your week going so far?`,
+        `sounds chill, anything fun planned for the weekend?`,
+        `all good, catch up properly when you're less swamped`
+      ],
+      friendly: (subject, raw, isShort) => isShort ? [
+        "hope your day's good!",
+        "what's new today?",
+        "staying busy today?",
+        "catch up soon!",
+        "how's the week?"
+      ] : [
+        `hope your day's going well! staying pretty busy over there?`,
+        `got it! anything fun on your radar for the rest of the week?`,
+        `haha fair! how has your week been treating you so far?`,
+        `hope you're having a good one! let me know when you're free to catch up`,
+        `nice! what are you up to later today?`
+      ],
+      roast: (subject, raw, isShort) => isShort ? [
+        "dry as sandpaper",
+        "keyboard on strike?",
+        "10/10 effort lol",
+        "carrying this chat",
+        "riveting stuff"
+      ] : [
+        `"${raw}" — honestly inspiring how little effort went into hitting send`,
+        `my chiropractor just called, said my spine is collapsing from carrying this conversation`,
+        `did it take both thumbs to type "${raw}" or just pure indifference?`,
+        `leaving people on read actually takes less energy than "${raw}", just a tip`,
+        `we've got a bronze medalist in dry texting right here`
+      ],
+      corporate: (subject, raw, isShort) => isShort ? [
+        "noted, thank you",
+        "happy to reconnect later",
+        "let me know availability",
+        "sounds good",
+        "following up soon"
+      ] : [
+        `got it, thanks! let me know when you have a moment to share more details`,
+        `understood — feel free to follow up whenever your schedule clears up`,
+        `sounds good. happy to pick this back up once you've had time to review`,
+        `appreciated! let me know if there's a better time to connect this week`,
+        `noted on my end — reach out whenever you're ready for next steps`
+      ],
+      comfort: (subject, raw, isShort) => isShort ? [
+        "no rush to chat",
+        "tired day huh?",
+        "take it easy",
+        "here whenever",
+        "rest up today"
+      ] : [
+        `sounds like a low-battery day — zero pressure to force a big conversation right now`,
+        `all good if you're tired or distracted today, text whenever you have energy`,
+        `take it easy today, no need to feel like you have to entertain anyone`,
+        `totally fine if you're not up for much chatting right now, i'm around whenever`,
+        `get some rest if today's been a lot, talk whenever you're up for it`
+      ]
     }
   },
   // 9. Screenshot / Conversation / Chat Context

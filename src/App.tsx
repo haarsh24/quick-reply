@@ -1,73 +1,331 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { 
-  Copy, 
-  Check, 
-  Zap, 
-  RefreshCw,
-  Sparkles,
+import {
+  Copy,
+  Check,
+  Play,
   Heart,
-  Image as ImageIcon,
   Upload,
   X,
-  MessageSquare,
-  Wand2
+  MessageSquareText,
+  Compass,
+  Library,
+  Shuffle,
+  Trash2,
+  RotateCcw,
+  ArrowUpRight,
+  ChevronLeft,
 } from "lucide-react";
-import { TONES, generateReplies, type ReplyResponse } from "./lib/gemini.ts";
+import {
+  TONES,
+  SCENARIO_PRESETS,
+  generateReplies,
+  type ReplyResponse,
+  type AppMode,
+  type ScenarioIntent,
+} from "./lib/gemini.ts";
+import {
+  TOOL_ROUTES,
+  findToolByPath,
+  type ToolConfig,
+  type ToolExample,
+} from "./lib/tools-routes.ts";
+import {
+  copyTextSafely,
+  prepareScreenshotImage,
+} from "./lib/browser-utils.ts";
 
-const LOADING_MESSAGES = [
-  "DETECTING INTENT...",
-  "UNDERSTANDING CONTEXT...",
-  "GENERATING DRAFTS...",
-  "STYLING MOOD...",
-  "CHECKING RELEVANCE...",
-  "REFINING REPLIES..."
-];
+type ActiveTab = "reply" | "scenario" | "library";
+
+interface SavedLine {
+  id: string;
+  text: string;
+  tone: string;
+  mode: AppMode;
+  hint?: string;
+  savedAt: number;
+}
+
+interface SessionItem {
+  id: string;
+  title: string;
+  mode: AppMode;
+  intent: ScenarioIntent;
+  tone: string;
+  isShort: boolean;
+  message: string;
+  result: ReplyResponse;
+  createdAt: number;
+}
+
+const VIBE_ACCENTS: Record<
+  string,
+  { glow: string; coverBg: string; coverRing: string; label: string }
+> = {
+  rizz: {
+    glow: "rgba(29, 185, 84, 0.22)",
+    coverBg: "from-[#1DB954] via-[#138A3E] to-[#0B3D1D]",
+    coverRing: "border-[#1DB954]/30",
+    label: "Smooth Mix",
+  },
+  casual: {
+    glow: "rgba(56, 189, 248, 0.18)",
+    coverBg: "from-[#0EA5E9] via-[#0369A1] to-[#0C2D48]",
+    coverRing: "border-sky-400/30",
+    label: "Daily Casual",
+  },
+  friendly: {
+    glow: "rgba(52, 211, 153, 0.18)",
+    coverBg: "from-[#10B981] via-[#047857] to-[#063B2B]",
+    coverRing: "border-emerald-400/30",
+    label: "Warm Vibes",
+  },
+  flirty: {
+    glow: "rgba(244, 63, 94, 0.20)",
+    coverBg: "from-[#F43F5E] via-[#BE123C] to-[#4C0519]",
+    coverRing: "border-rose-400/30",
+    label: "After Hours",
+  },
+  funny: {
+    glow: "rgba(245, 158, 11, 0.20)",
+    coverBg: "from-[#F59E0B] via-[#B45309] to-[#451A03]",
+    coverRing: "border-amber-400/30",
+    label: "Comedy Club",
+  },
+  witty: {
+    glow: "rgba(168, 85, 247, 0.20)",
+    coverBg: "from-[#A855F7] via-[#7E22CE] to-[#3B0764]",
+    coverRing: "border-purple-400/30",
+    label: "Sharp Cut",
+  },
+  comfort: {
+    glow: "rgba(96, 165, 250, 0.20)",
+    coverBg: "from-[#60A5FA] via-[#2563EB] to-[#172554]",
+    coverRing: "border-blue-400/30",
+    label: "Late Night Acoustic",
+  },
+  corporate: {
+    glow: "rgba(148, 163, 184, 0.18)",
+    coverBg: "from-[#94A3B8] via-[#475569] to-[#1E293B]",
+    coverRing: "border-slate-400/30",
+    label: "Executive Desk",
+  },
+  roast: {
+    glow: "rgba(249, 115, 22, 0.22)",
+    coverBg: "from-[#F97316] via-[#C2410C] to-[#431407]",
+    coverRing: "border-orange-400/30",
+    label: "Heat Check",
+  },
+};
+
+const STORAGE_SAVED_KEY = "replybro_saved_lines_v1";
+const STORAGE_HISTORY_KEY = "replybro_recent_sessions_v1";
+
+function wordCount(str: string): number {
+  const words = str.trim().split(/\s+/).filter(Boolean);
+  return words.length;
+}
+
+const DEFAULT_SEO_TITLE = "Reply Bro – AI Text Reply & Conversation Starter Generator";
+const DEFAULT_SEO_DESC =
+  "Get instant text replies from messages or chat screenshots, plus custom conversation starters and next moves for any scenario.";
+
+function updateMetaTag(selector: string, attr: "content" | "href", value: string) {
+  const el = document.querySelector(selector);
+  if (el) {
+    el.setAttribute(attr, value);
+  }
+}
 
 export default function App() {
+  const initialTool =
+    typeof window !== "undefined" ? findToolByPath(window.location.pathname) : null;
+
+  const [currentTool, setCurrentTool] = useState<ToolConfig | null>(initialTool);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(
+    initialTool ? initialTool.mode : "reply"
+  );
+  const [scenarioIntent, setScenarioIntent] = useState<ScenarioIntent>(
+    initialTool ? initialTool.intent : "starter"
+  );
   const [message, setMessage] = useState("");
   const [image, setImage] = useState<string | null>(null);
   const [imageMimeType, setImageMimeType] = useState<string | null>(null);
-  const [selectedTone, setSelectedTone] = useState(TONES.find(t => t.id === "rizz")?.id || TONES[0].id);
-  const [isShort, setIsShort] = useState(false);
+  const [selectedTone, setSelectedTone] = useState<string>(
+    initialTool ? initialTool.defaultTone : "rizz"
+  );
+  const [isShort, setIsShort] = useState(Boolean(initialTool?.defaultShort));
   const [loading, setLoading] = useState(false);
-  const [loadingMessage, setLoadingMessage] = useState(LOADING_MESSAGES[0]);
   const [result, setResult] = useState<ReplyResponse | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [copiedBanner, setCopiedBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
 
-  const handleClearText = () => {
-    setMessage("");
+  const [savedLines, setSavedLines] = useState<SavedLine[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_SAVED_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [recentSessions, setRecentSessions] = useState<SessionItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_HISTORY_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const mainStageRef = useRef<HTMLElement>(null);
+
+  // Sync browser back/forward navigation
+  useEffect(() => {
+    const handlePopState = () => {
+      const matched = findToolByPath(window.location.pathname);
+      setCurrentTool(matched);
+      if (matched) {
+        setActiveTab(matched.mode);
+        setScenarioIntent(matched.intent);
+        setSelectedTone(matched.defaultTone);
+        setIsShort(Boolean(matched.defaultShort));
+      } else {
+        setActiveTab("reply");
+      }
+      setResult(null);
+      setError(null);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  // Dynamically update document SEO metadata, canonical URL, and FAQPage JSON-LD
+  useEffect(() => {
+    const title = currentTool ? currentTool.seoTitle : DEFAULT_SEO_TITLE;
+    const desc = currentTool ? currentTool.seoDescription : DEFAULT_SEO_DESC;
+    const canonicalUrl = `${window.location.origin}${currentTool ? currentTool.slug : "/"}`;
+
+    document.title = title;
+    updateMetaTag('meta[name="description"]', "content", desc);
+    updateMetaTag('meta[property="og:title"]', "content", title);
+    updateMetaTag('meta[property="og:description"]', "content", desc);
+    updateMetaTag('meta[name="twitter:title"]', "content", title);
+    updateMetaTag('meta[name="twitter:description"]', "content", desc);
+
+    let canonicalEl = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (!canonicalEl) {
+      canonicalEl = document.createElement("link");
+      canonicalEl.rel = "canonical";
+      document.head.appendChild(canonicalEl);
+    }
+    canonicalEl.href = canonicalUrl;
+
+    const dynamicFaqId = "dynamic-route-faq-ld";
+    let scriptEl = document.getElementById(dynamicFaqId) as HTMLScriptElement | null;
+    if (currentTool && currentTool.faqs.length > 0) {
+      if (!scriptEl) {
+        scriptEl = document.createElement("script");
+        scriptEl.id = dynamicFaqId;
+        scriptEl.type = "application/ld+json";
+        document.head.appendChild(scriptEl);
+      }
+      scriptEl.textContent = JSON.stringify({
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        mainEntity: currentTool.faqs.map((faq) => ({
+          "@type": "Question",
+          name: faq.question,
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: faq.answer,
+          },
+        })),
+      });
+    } else if (scriptEl) {
+      scriptEl.remove();
+    }
+  }, [currentTool]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SAVED_KEY, JSON.stringify(savedLines));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [savedLines]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(recentSessions));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [recentSessions]);
+
+  const currentMode: AppMode = currentTool
+    ? currentTool.mode
+    : activeTab === "scenario"
+    ? "scenario"
+    : "reply";
+  const accent = VIBE_ACCENTS[selectedTone] || VIBE_ACCENTS.rizz;
+
+  const processImageFile = useCallback(async (file: File) => {
     setResult(null);
     setError(null);
-  };
-
-  const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = e.target.value;
-    setMessage(val);
-    if (!val.trim() && !image) {
-      setResult(null);
+    try {
+      const processed = await prepareScreenshotImage(file);
+      setImage(processed.data);
+      setImageMimeType(processed.mimeType);
+    } catch (err: any) {
+      setError(err?.message || "Could not process this screenshot.");
     }
-  };
+  }, []);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (file.size > 4 * 1024 * 1024) {
-        setError("Image must be under 4MB, bro.");
-        return;
+      void processImageFile(file);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    // Safari often exposes pasted images in clipboardData.files; Chrome uses clipboardData.items
+    const files = e.clipboardData?.files;
+    if (files && files.length > 0) {
+      for (let i = 0; i < files.length; i++) {
+        if (files[i].type.startsWith("image/")) {
+          e.preventDefault();
+          void processImageFile(files[i]);
+          return;
+        }
       }
-      // Instantly wipe old answers when attaching a new image
-      setResult(null);
-      setError(null);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64String = (reader.result as string).split(",")[1];
-        setImage(base64String);
-        setImageMimeType(file.type);
-      };
-      reader.readAsDataURL(file);
+    }
+
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith("image/")) {
+        const file = items[i].getAsFile();
+        if (file) {
+          e.preventDefault();
+          void processImageFile(file);
+          break;
+        }
+      }
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processImageFile(file);
     }
   };
 
@@ -79,269 +337,1168 @@ export default function App() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const handleGenerate = async () => {
+  const handleClearText = () => {
+    setMessage("");
+    setResult(null);
+    setError(null);
+  };
+
+  const handleClearAll = () => {
+    setMessage("");
+    setImage(null);
+    setImageMimeType(null);
+    setResult(null);
+    setError(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setMessage(val);
+    if (!val.trim() && !image) {
+      setResult(null);
+    }
+  };
+
+  const navigateToTool = (tool: ToolConfig | null) => {
+    const targetPath = tool ? tool.slug : "/";
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, "", targetPath);
+    }
+    setCurrentTool(tool);
+    if (tool) {
+      setActiveTab(tool.mode);
+      setScenarioIntent(tool.intent);
+      setSelectedTone(tool.defaultTone);
+      setIsShort(Boolean(tool.defaultShort));
+    }
+    setMessage("");
+    setImage(null);
+    setImageMimeType(null);
+    setResult(null);
+    setError(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    mainStageRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const switchTab = (tab: ActiveTab) => {
+    if (currentTool) {
+      window.history.pushState({}, "", "/");
+      setCurrentTool(null);
+    }
+    if (tab !== activeTab || currentTool) {
+      setError(null);
+      if (tab !== "library") {
+        setResult(null);
+      }
+      setActiveTab(tab);
+    }
+  };
+
+  const applyPreset = (preset: (typeof SCENARIO_PRESETS)[number]) => {
+    if (currentTool) {
+      window.history.pushState({}, "", "/");
+      setCurrentTool(null);
+    }
+    setActiveTab("scenario");
+    setScenarioIntent(preset.intent);
+    setSelectedTone(preset.tone);
+    setMessage(preset.prompt);
+    setResult(null);
+    setError(null);
+  };
+
+  const applyToolExample = (example: ToolExample) => {
+    setMessage(example.text);
+    if (example.tone) {
+      setSelectedTone(example.tone);
+    }
+    setResult(null);
+    setError(null);
+  };
+
+  const handleGenerate = async (overrideTone?: string, overrideShort?: boolean) => {
+    const toneToUse = overrideTone || selectedTone;
+    const shortToUse = overrideShort !== undefined ? overrideShort : isShort;
+
     if (!message.trim() && !image) {
-      setError("I need a message or a screenshot to work with!");
+      setError(
+        currentMode === "scenario"
+          ? "Describe your scenario first or pick a quick starter above."
+          : "Paste a message or attach a screenshot first."
+      );
       return;
     }
-    
-    // Wipe previous result immediately so old answers are never displayed during/after generation
+
     setResult(null);
     setLoading(true);
-    const initialLoadingMsg = image && !message.trim() ? "ANALYZING SCREENSHOT..." : LOADING_MESSAGES[0];
-    setLoadingMessage(initialLoadingMsg);
     setError(null);
-    
-    // Cycle through messages to show progress
-    const messageInterval = setInterval(() => {
-      setLoadingMessage(prev => {
-        const currentIndex = LOADING_MESSAGES.indexOf(prev);
-        return LOADING_MESSAGES[(currentIndex + 1) % LOADING_MESSAGES.length];
-      });
-    }, 600);
 
     try {
-      const imageData = image && imageMimeType ? { data: image, mimeType: imageMimeType } : undefined;
-      const [data] = await Promise.all([
-        generateReplies(message, selectedTone, isShort, imageData),
-        new Promise(resolve => setTimeout(resolve, 600))
-      ]);
+      const imageData =
+        image && imageMimeType ? { data: image, mimeType: imageMimeType } : undefined;
+      const data = await generateReplies(
+        message,
+        toneToUse,
+        shortToUse,
+        imageData,
+        currentMode,
+        scenarioIntent
+      );
       setResult(data);
+
+      const sessionTitle =
+        message.trim().slice(0, 48) ||
+        (data.detectedText ? data.detectedText.slice(0, 48) : "Screenshot analysis");
+
+      const newSession: SessionItem = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: sessionTitle,
+        mode: currentMode,
+        intent: scenarioIntent,
+        tone: toneToUse,
+        isShort: shortToUse,
+        message: message.trim(),
+        result: data,
+        createdAt: Date.now(),
+      };
+
+      setRecentSessions((prev) => [newSession, ...prev].slice(0, 10));
+
+      setTimeout(() => {
+        try {
+          resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        } catch {
+          resultsRef.current?.scrollIntoView();
+        }
+      }, 80);
     } catch (err: any) {
-      setError(err?.message || "Failed to generate replies. Please try again.");
+      setError(err?.message || "Something went wrong generating suggestions.");
     } finally {
-      clearInterval(messageInterval);
       setLoading(false);
     }
   };
 
-  const copyToClipboard = (text: string, index: number) => {
-    navigator.clipboard.writeText(text);
-    setCopiedIndex(index);
-    setTimeout(() => setCopiedIndex(null), 2000);
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      if (!loading && (message.trim() || image)) {
+        void handleGenerate();
+      }
+    }
   };
 
+  const copyToClipboard = async (text: string, index: number) => {
+    const ok = await copyTextSafely(text);
+    if (ok) {
+      setCopiedIndex(index);
+      setCopiedBanner(text);
+      setTimeout(() => setCopiedIndex(null), 1800);
+      setTimeout(() => {
+        setCopiedBanner((prev) => (prev === text ? null : prev));
+      }, 2600);
+    } else {
+      setError("Could not copy automatically — please select and copy the line manually.");
+    }
+  };
+
+  const isLineSaved = (text: string) => savedLines.some((s) => s.text === text);
+
+  const toggleSaveLine = (
+    e: React.MouseEvent,
+    text: string,
+    hint?: string
+  ) => {
+    e.stopPropagation();
+    if (isLineSaved(text)) {
+      setSavedLines((prev) => prev.filter((item) => item.text !== text));
+    } else {
+      setSavedLines((prev) => [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          tone: result?.tone || selectedTone,
+          mode: currentMode,
+          hint,
+          savedAt: Date.now(),
+        },
+        ...prev,
+      ]);
+    }
+  };
+
+  const restoreSession = (session: SessionItem) => {
+    setActiveTab(session.mode);
+    setScenarioIntent(session.intent);
+    setSelectedTone(session.tone);
+    setIsShort(session.isShort);
+    setMessage(session.message);
+    setImage(null);
+    setImageMimeType(null);
+    setResult(session.result);
+    setError(null);
+  };
+
+  const activeToneObj = TONES.find((t) => t.id === selectedTone) || TONES[0];
+
   return (
-    <div className="min-h-screen bg-bg-deep text-slate-100 font-sans selection:bg-brand-primary/30 pb-20 overflow-x-hidden">
-      {/* Background Ambience */}
-      <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none">
-        <div className="absolute top-[-20%] left-[-10%] w-[80%] h-[60%] bg-brand-primary/5 blur-[150px] rounded-full" />
-        <div className="absolute bottom-[-10%] right-[-10%] w-[60%] h-[50%] bg-brand-accent/5 blur-[150px] rounded-full" />
-      </div>
-
-      <main className="max-w-2xl mx-auto px-5 pt-8 md:pt-16 flex flex-col gap-12">
-        {/* Header - Simple & Impactful */}
-        <header className="flex flex-col items-start gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center">
-              <Zap className="w-6 h-6 text-black fill-black" />
+    <div className="min-h-[100dvh] bg-black text-white flex flex-col lg:flex-row lg:h-[100dvh] lg:overflow-hidden p-0 lg:p-2 gap-2">
+      {/* Desktop Spotify-style Left Sidebar */}
+      <aside className="hidden lg:flex lg:w-[272px] shrink-0 flex-col gap-2 h-full">
+        {/* Primary Navigation Panel */}
+        <div className="bg-[#121212] rounded-xl p-3 flex flex-col gap-1">
+          <div className="flex items-center gap-3 px-3 py-2.5 mb-1">
+            <div className="w-8 h-8 rounded-full bg-[#1DB954] flex items-center justify-center shrink-0">
+              <Play className="w-4 h-4 text-black fill-black translate-x-[1px]" />
             </div>
-            <div className="flex flex-col">
-              <h1 className="text-2xl font-display font-black tracking-tighter uppercase">Reply Bro</h1>
-              <p className="text-[10px] font-black tracking-[0.3em] uppercase text-white/30">Social Intelligence v2.1</p>
-            </div>
+            <span className="font-display font-bold text-lg tracking-tight text-white whitespace-nowrap">
+              Reply Bro
+            </span>
           </div>
-        </header>
 
-        {/* Action Center */}
-        <section className="flex flex-col gap-8">
-          <div className="cred-card p-1">
-            <div className="p-5 md:p-8 flex flex-col gap-8">
-              <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-[10px] font-black uppercase tracking-[0.2em] text-white/40">1. Define Context</h2>
-                  <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => switchTab("reply")}
+            className={`w-full flex items-center gap-3.5 px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954] ${
+              !currentTool && activeTab === "reply"
+                ? "bg-[#242424] text-white"
+                : "text-[#B3B3B3] hover:text-white hover:bg-white/[0.04]"
+            }`}
+          >
+            <MessageSquareText
+              className={`w-5 h-5 shrink-0 ${
+                !currentTool && activeTab === "reply" ? "text-[#1DB954]" : ""
+              }`}
+            />
+            <span>Reply to Message</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchTab("scenario")}
+            className={`w-full flex items-center gap-3.5 px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954] ${
+              !currentTool && activeTab === "scenario"
+                ? "bg-[#242424] text-white"
+                : "text-[#B3B3B3] hover:text-white hover:bg-white/[0.04]"
+            }`}
+          >
+            <Compass
+              className={`w-5 h-5 shrink-0 ${
+                !currentTool && activeTab === "scenario" ? "text-[#1DB954]" : ""
+              }`}
+            />
+            <span>Scenario Studio</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchTab("library")}
+            className={`w-full flex items-center justify-between px-3 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954] ${
+              !currentTool && activeTab === "library"
+                ? "bg-[#242424] text-white"
+                : "text-[#B3B3B3] hover:text-white hover:bg-white/[0.04]"
+            }`}
+          >
+            <span className="flex items-center gap-3.5">
+              <Library
+                className={`w-5 h-5 shrink-0 ${
+                  !currentTool && activeTab === "library" ? "text-[#1DB954]" : ""
+                }`}
+              />
+              <span>Saved Lines</span>
+            </span>
+            <span className="text-xs font-mono tabular-nums text-[#B3B3B3]">
+              {savedLines.length}
+            </span>
+          </button>
+        </div>
+
+        {/* Library / Recent Mixes Panel */}
+        <div className="bg-[#121212] rounded-xl flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div className="px-4 pt-4 pb-2 flex items-center justify-between border-b border-white/[0.06]">
+            <h2 className="text-sm font-semibold text-[#B3B3B3]">Recent Mixes</h2>
+            {recentSessions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setRecentSessions([])}
+                className="text-xs text-[#B3B3B3] hover:text-white transition-colors min-h-[32px] px-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                title="Clear recent history"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
+            {recentSessions.length === 0 ? (
+              <div className="p-4 text-xs text-[#B3B3B3] leading-relaxed">
+                Your generated replies and conversation starters will appear here so you can jump back anytime.
+              </div>
+            ) : (
+              recentSessions.map((item) => {
+                const itemAccent = VIBE_ACCENTS[item.tone] || VIBE_ACCENTS.rizz;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => restoreSession(item)}
+                    className="w-full text-left flex items-center gap-3 p-2 rounded-lg hover:bg-white/[0.06] transition-colors group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                  >
+                    <div
+                      className={`w-10 h-10 rounded-md bg-gradient-to-br ${itemAccent.coverBg} shrink-0 flex items-center justify-center text-xs font-bold text-white/90`}
+                    >
+                      {item.mode === "scenario" ? (
+                        <Compass className="w-4 h-4" />
+                      ) : (
+                        <MessageSquareText className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-white truncate group-hover:text-[#1ED760] transition-colors">
+                        {item.title}
+                      </p>
+                      <p className="text-xs text-[#B3B3B3] truncate capitalize">
+                        {item.mode === "scenario"
+                          ? item.intent === "starter"
+                            ? "Starter"
+                            : "Next move"
+                          : "Reply"}{" "}
+                        · {item.tone}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Spotify Stage */}
+      <main
+        ref={mainStageRef}
+        className="flex-1 bg-[#121212] lg:rounded-xl relative overflow-y-auto pb-28 lg:pb-12"
+      >
+        {/* Atmospheric Mood Gradient */}
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-72 transition-colors duration-500"
+          style={{
+            background: `linear-gradient(180deg, ${accent.glow} 0%, rgba(18,18,18,0) 100%)`,
+          }}
+        />
+
+        <div className="relative max-w-4xl mx-auto px-4 sm:px-8 pt-4 sm:pt-6 flex flex-col gap-6">
+          {/* Top Bar */}
+          <header className="flex items-center justify-between gap-4 min-h-[48px]">
+            <div className="flex items-center gap-3 min-w-0">
+              {currentTool ? (
+                <button
+                  type="button"
+                  onClick={() => navigateToTool(null)}
+                  className="min-h-[40px] px-3 rounded-full bg-black/50 hover:bg-white/10 text-xs font-semibold text-[#E5E5E5] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Main Studio</span>
+                </button>
+              ) : (
+                <div className="lg:hidden w-8 h-8 rounded-full bg-[#1DB954] flex items-center justify-center shrink-0">
+                  <Play className="w-4 h-4 text-black fill-black translate-x-[1px]" />
+                </div>
+              )}
+
+              <h1 className="font-display font-bold text-xl sm:text-2xl tracking-tight text-white truncate">
+                {currentTool
+                  ? currentTool.headline
+                  : activeTab === "reply"
+                  ? "Reply to a Message"
+                  : activeTab === "scenario"
+                  ? "Scenario Studio"
+                  : "Saved Lines"}
+              </h1>
+            </div>
+
+            {activeTab !== "library" && (
+              <div className="flex items-center gap-2 shrink-0">
+                {!currentTool && (
+                  <div className="hidden sm:flex lg:hidden items-center bg-black/50 p-1 rounded-full border border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => switchTab("reply")}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        activeTab === "reply"
+                          ? "bg-white text-black"
+                          : "text-[#B3B3B3] hover:text-white"
+                      }`}
+                    >
+                      Reply
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchTab("scenario")}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        activeTab === "scenario"
+                          ? "bg-white text-black"
+                          : "text-[#B3B3B3] hover:text-white"
+                      }`}
+                    >
+                      Scenario &amp; Starters
+                    </button>
+                  </div>
+                )}
+
+                {(message.length > 0 || image || result) && (
+                  <button
+                    type="button"
+                    onClick={handleClearAll}
+                    className="px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold text-[#B3B3B3] hover:text-white hover:bg-white/[0.08] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </header>
+
+          {currentTool && activeTab !== "library" && (
+            <p className="text-sm text-[#B3B3B3] -mt-3 max-w-2xl leading-relaxed">
+              {currentTool.subheadline}
+            </p>
+          )}
+
+          {/* LIBRARY VIEW */}
+          {activeTab === "library" ? (
+            <section className="flex flex-col gap-5">
+              <div className="flex items-end justify-between gap-4 border-b border-white/10 pb-4">
+                <div>
+                  <p className="text-xs font-medium text-[#B3B3B3]">
+                    Your personal collection ·{" "}
+                    <span className="tabular-nums">{savedLines.length}</span>{" "}
+                    {savedLines.length === 1 ? "line" : "lines"}
+                  </p>
+                  <p className="text-sm text-[#B3B3B3] mt-1">
+                    Tap any saved message to copy it immediately.
+                  </p>
+                </div>
+                {savedLines.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSavedLines([])}
+                    className="px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold text-[#B3B3B3] hover:text-white hover:bg-white/[0.08] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Clear Saved</span>
+                  </button>
+                )}
+              </div>
+
+              {savedLines.length === 0 ? (
+                <div className="bg-[#181818] rounded-xl p-10 text-center flex flex-col items-center gap-4 border border-white/[0.06]">
+                  <div className="w-12 h-12 rounded-full bg-[#242424] flex items-center justify-center text-[#B3B3B3]">
+                    <Heart className="w-5 h-5" />
+                  </div>
+                  <div className="max-w-sm">
+                    <h2 className="font-display font-bold text-base text-white">
+                      No saved lines yet
+                    </h2>
+                    <p className="text-sm text-[#B3B3B3] mt-1">
+                      Generate replies or conversation starters and tap the heart icon on your favorites to keep them here.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => switchTab("scenario")}
+                    className="mt-1 px-6 py-2.5 min-h-[44px] rounded-full bg-[#1DB954] hover:bg-[#1ED760] text-black text-sm font-bold transition-transform active:scale-[0.98]"
+                  >
+                    Try Scenario Studio
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-col">
+                  {savedLines.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      onClick={() => copyToClipboard(item.text, idx)}
+                      className="group flex items-center justify-between gap-4 px-3 py-3.5 min-h-[60px] rounded-lg hover:bg-white/[0.07] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-4 min-w-0 flex-1">
+                        <span className="w-6 text-right text-sm font-mono tabular-nums text-[#B3B3B3] shrink-0">
+                          {String(idx + 1).padStart(2, "0")}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[15px] font-medium text-white leading-snug">
+                            {item.text}
+                          </p>
+                          <p className="text-xs text-[#B3B3B3] mt-1 capitalize">
+                            {item.tone}
+                            {item.hint ? ` · ${item.hint}` : ""} ·{" "}
+                            {item.mode === "scenario" ? "Scenario" : "Reply"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSavedLines((prev) =>
+                              prev.filter((s) => s.id !== item.id)
+                            );
+                          }}
+                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-[#1DB954] hover:bg-white/10 transition-colors"
+                          title="Remove from saved"
+                        >
+                          <Heart className="w-4 h-4 fill-[#1DB954]" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            copyToClipboard(item.text, idx);
+                          }}
+                          className="min-h-[40px] px-3 rounded-full bg-[#242424] hover:bg-[#303030] text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                        >
+                          {copiedIndex === idx ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[#1DB954]" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5 text-[#B3B3B3]" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : (
+            <>
+              {/* COMPOSER SURFACE */}
+              <section
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleDrop}
+                className={`bg-[#181818] rounded-2xl p-4 sm:p-6 flex flex-col gap-5 border transition-colors ${
+                  isDragging ? "border-[#1DB954]" : "border-white/[0.06]"
+                }`}
+              >
+                {/* Tool-Specific Quick Examples OR Scenario Studio Presets */}
+                {currentTool ? (
+                  <div className="flex flex-col gap-2">
+                    <span className="text-xs text-[#B3B3B3]">
+                      Try a quick example:
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {currentTool.examples.map((ex) => (
+                        <button
+                          key={ex.label}
+                          type="button"
+                          onClick={() => applyToolExample(ex)}
+                          className="px-3 py-1.5 min-h-[36px] rounded-lg bg-[#242424] hover:bg-[#2F2F2F] text-xs font-medium text-[#E5E5E5] transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                        >
+                          <span>{ex.label}</span>
+                          <ArrowUpRight className="w-3 h-3 text-[#B3B3B3]" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  activeTab === "scenario" && (
+                    <div className="flex flex-col gap-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="inline-flex items-center bg-[#242424] p-1 rounded-lg">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScenarioIntent("starter");
+                              setResult(null);
+                            }}
+                            className={`px-3.5 py-2 min-h-[36px] rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                              scenarioIntent === "starter"
+                                ? "bg-[#1DB954] text-black"
+                                : "text-[#B3B3B3] hover:text-white"
+                            }`}
+                          >
+                            Start a Convo
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScenarioIntent("next_move");
+                              setResult(null);
+                            }}
+                            className={`px-3.5 py-2 min-h-[36px] rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                              scenarioIntent === "next_move"
+                                ? "bg-[#1DB954] text-black"
+                                : "text-[#B3B3B3] hover:text-white"
+                            }`}
+                          >
+                            What to Send Now
+                          </button>
+                        </div>
+
+                        <span className="text-xs text-[#B3B3B3]">
+                          {scenarioIntent === "starter"
+                            ? "Fresh openers & icebreakers"
+                            : "Next move & follow-up lines"}
+                        </span>
+                      </div>
+
+                      {/* Quick Scenario Buttons */}
+                      <div className="flex flex-wrap gap-2">
+                        {SCENARIO_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => applyPreset(preset)}
+                            className="px-3 py-1.5 min-h-[36px] rounded-lg bg-[#242424] hover:bg-[#2F2F2F] text-xs font-medium text-[#E5E5E5] transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                          >
+                            <span>{preset.label}</span>
+                            <ArrowUpRight className="w-3 h-3 text-[#B3B3B3]" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                )}
+
+                {/* Input Area */}
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="context-input"
+                      className="text-xs font-medium text-[#B3B3B3]"
+                    >
+                      {currentTool
+                        ? currentTool.inputLabel
+                        : activeTab === "scenario"
+                        ? "Describe the scenario, relationship, or details to reference"
+                        : "Paste their message or attach a chat screenshot"}
+                    </label>
                     {message.length > 0 && (
                       <button
                         type="button"
                         onClick={handleClearText}
-                        className="px-2.5 py-1 rounded-full text-[9px] font-black uppercase tracking-widest text-white/40 hover:text-white hover:bg-white/10 transition-colors"
-                        title="Clear message text"
+                        className="text-xs font-medium text-[#B3B3B3] hover:text-white px-2 py-1 rounded hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
                       >
-                        Clear Text
+                        Clear text
                       </button>
                     )}
-                    <button 
+                  </div>
+
+                  <textarea
+                    id="context-input"
+                    value={message}
+                    onChange={handleTextChange}
+                    onPaste={handlePaste}
+                    onKeyDown={handleKeyDown}
+                    placeholder={
+                      currentTool
+                        ? currentTool.placeholder
+                        : activeTab === "scenario"
+                        ? "Example: Matched on Hinge, they love matcha and travel, want a smooth opener that isn't boring..."
+                        : "Paste what they texted you here..."
+                    }
+                    rows={4}
+                    className="w-full min-h-[116px] bg-[#121212] border border-white/[0.08] focus:border-[#1DB954]/70 rounded-xl p-4 text-base text-white placeholder:text-white/30 resize-y outline-none transition-colors leading-relaxed appearance-none"
+                  />
+
+                  {/* Screenshot Attachment Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      onChange={handleImageUpload}
+                      accept="image/*"
+                      className="hidden"
+                    />
+
+                    {!image ? (
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-3.5 py-2 min-h-[40px] rounded-lg bg-[#242424] hover:bg-[#2E2E2E] text-xs font-semibold text-[#E5E5E5] transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                      >
+                        <Upload className="w-4 h-4 text-[#1DB954]" />
+                        <span>
+                          {activeTab === "scenario"
+                            ? "Attach Reference Screenshot (Optional)"
+                            : "Attach Screenshot"}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-3 p-2 pr-3 rounded-xl bg-[#242424] border border-white/10">
+                        <img
+                          src={`data:${imageMimeType};base64,${image}`}
+                          className="h-12 w-12 object-cover rounded-lg border border-white/10 shrink-0"
+                          alt="Attached conversation screenshot"
+                        />
+                        <div className="flex flex-col min-w-0">
+                          <span className="text-xs font-semibold text-white">
+                            Screenshot ready
+                          </span>
+                          <span className="text-xs text-[#B3B3B3]">
+                            Text will be scanned on generate
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={clearImage}
+                          className="min-h-[36px] min-w-[36px] rounded-full hover:bg-white/10 text-[#B3B3B3] hover:text-white flex items-center justify-center transition-colors ml-1"
+                          title="Remove screenshot"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
                       onClick={() => setIsShort(!isShort)}
-                      className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest transition-all duration-500 border ${
-                        isShort ? 'bg-white text-black border-white' : 'border-white/10 text-white/30'
+                      className={`px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors border whitespace-nowrap shrink-0 ${
+                        isShort
+                          ? "bg-white text-black border-white"
+                          : "bg-transparent border-white/15 text-[#B3B3B3] hover:text-white hover:border-white/30"
                       }`}
                     >
-                      Short Mode {isShort ? 'ON' : 'OFF'}
+                      Short Mode · {isShort ? "On" : "Off"}
                     </button>
                   </div>
                 </div>
-                
-                <textarea
-                  value={message}
-                  onChange={handleTextChange}
-                  placeholder="Paste the message context or attach a screenshot below..."
-                  className="w-full min-h-[140px] p-0 text-xl md:text-2xl font-medium bg-transparent border-none focus:ring-0 resize-none outline-none placeholder:text-white/10"
-                />
 
-                {/* Integrated Upload Area */}
-                <div className="relative">
-                  <input type="file" ref={fileInputRef} onChange={handleImageUpload} accept="image/*" className="hidden" />
-                  {!image ? (
-                    <button 
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex items-center gap-2 text-white/30 hover:text-white transition-colors duration-300"
-                    >
-                      <Upload className="w-4 h-4" />
-                      <span className="text-[10px] font-black uppercase tracking-widest">Attach Screenshot</span>
-                    </button>
-                  ) : (
-                    <div className="flex items-center gap-3 p-2.5 rounded-xl border border-white/15 bg-white/5 inline-flex">
-                      <div className="relative rounded-lg overflow-hidden border border-white/10 shrink-0">
-                        <img src={`data:${imageMimeType};base64,${image}`} className="h-14 w-auto object-cover max-w-[120px]" alt="Preview" />
-                      </div>
-                      <div className="flex flex-col">
-                        <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400">Screenshot Attached</span>
-                        <span className="text-[10px] text-white/40">Ready to analyze conversation</span>
-                      </div>
-                      <button 
-                        onClick={clearImage} 
-                        className="p-1.5 rounded-lg hover:bg-white/10 text-white/50 hover:text-white transition-colors ml-2"
-                        title="Remove screenshot"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="h-px bg-white/5" />
-
-              <div className="flex flex-col gap-4">
-                <h2 className="text-[10px] font-black uppercase tracking-[0.2em] text-white/40">2. Select Persona</h2>
-                <div className="flex flex-wrap gap-2">
-                  {TONES.map((tone) => (
-                    <button
-                      key={tone.id}
-                      onClick={() => setSelectedTone(tone.id)}
-                      className={`tone-pill ${selectedTone === tone.id ? "tone-pill-active" : "tone-pill-inactive"}`}
-                    >
-                      <span>{tone.emoji}</span>
-                      <span>{tone.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <button
-                onClick={handleGenerate}
-                disabled={loading || (!message.trim() && !image)}
-                className="w-full h-16 bg-white text-black rounded-2xl font-black text-sm uppercase tracking-[0.2em] hover:scale-[1.02] active:scale-[0.98] disabled:opacity-10 disabled:grayscale transition-all duration-500 shadow-[0_0_40px_rgba(255,255,255,0.1)] flex items-center justify-center gap-3"
-              >
-                {loading ? (
-                  <div className="flex items-center gap-3">
-                    <RefreshCw className="w-5 h-5 animate-spin" />
-                    <span className="shimmer opacity-80">{loadingMessage}</span>
+                {/* Vibe Selector */}
+                <div className="flex flex-col gap-2.5 pt-2 border-t border-white/[0.06]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[#B3B3B3]">
+                      Choose your vibe
+                    </span>
+                    <span className="text-xs text-[#B3B3B3]">
+                      {activeToneObj.label} · {activeToneObj.description}
+                    </span>
                   </div>
-                ) : (
-                  "Cook Best Replies"
-                )}
-              </button>
-            </div>
-          </div>
 
-          {error && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="p-4 rounded-xl border border-red-500/20 bg-red-500/5 text-red-500 text-[10px] font-black uppercase tracking-widest text-center">
-              {error}
-            </motion.div>
-          )}
-        </section>
-
-        {/* Results Stream */}
-        <AnimatePresence mode="wait">
-          {result && (
-            <motion.section 
-              key="results"
-              initial={{ opacity: 0, y: 30 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -30 }}
-              className="flex flex-col gap-6"
-            >
-              {result.detectedText && (
-                <div className="cred-card p-4 border-emerald-500/20 bg-emerald-500/5 flex items-center gap-3">
-                  <ImageIcon className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <div className="flex flex-col min-w-0">
-                    <span className="text-[9px] font-black uppercase tracking-widest text-emerald-400">Detected in Screenshot</span>
-                    <p className="text-xs text-white/80 truncate font-mono mt-0.5">"{result.detectedText}"</p>
+                  <div className="flex flex-wrap gap-2">
+                    {TONES.map((tone) => {
+                      const active = selectedTone === tone.id;
+                      return (
+                        <button
+                          key={tone.id}
+                          type="button"
+                          onClick={() => setSelectedTone(tone.id)}
+                          className={`px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954] ${
+                            active
+                              ? "bg-[#1DB954] text-black font-bold"
+                              : "bg-[#242424] text-[#E5E5E5] hover:bg-[#2F2F2F]"
+                          }`}
+                        >
+                          {tone.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-              )}
 
-              {result.contextAnalysis && (
-                <div className="cred-card p-6 border-white/10 bg-gradient-to-br from-brand-primary/10 to-transparent">
-                  <div className="flex items-start gap-4">
-                    <Sparkles className="w-5 h-5 text-brand-primary shrink-0 mt-1" />
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[9px] font-black uppercase tracking-[0.2em] text-brand-primary">The Reading</span>
-                      <p className="text-sm font-medium leading-relaxed text-white/80">{result.contextAnalysis}</p>
-                    </div>
-                  </div>
-                </div>
-              )}
+                {/* Primary CTA Row */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <span className="text-xs text-[#B3B3B3]">
+                    {activeTab === "scenario"
+                      ? scenarioIntent === "starter"
+                        ? "Generates 5 conversation starters"
+                        : "Generates 5 next-move messages"
+                      : "Generates 5 tailored replies"}
+                  </span>
 
-              <div className="flex flex-col gap-3">
-                {result.replies.map((reply, idx) => (
-                  <motion.div
-                    key={idx}
-                    initial={{ opacity: 0, x: -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: idx * 0.1 }}
-                    onClick={() => copyToClipboard(reply, idx)}
-                    className="reply-card hover:cred-card-active"
+                  <button
+                    type="button"
+                    onClick={() => handleGenerate()}
+                    disabled={loading || (!message.trim() && !image)}
+                    className="w-full sm:w-auto px-7 py-3 min-h-[48px] rounded-full bg-[#1DB954] hover:bg-[#1ED760] disabled:bg-[#2A2A2A] disabled:text-white/35 text-black font-bold text-sm transition-all active:scale-[0.98] flex items-center justify-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
                   >
-                    <p className="text-base font-semibold leading-relaxed pr-8">{reply}</p>
-                    <div className="shrink-0 scale-90">
-                      {copiedIndex === idx ? (
-                        <Check className="w-5 h-5 text-emerald-400 stroke-[3px]" />
-                      ) : (
-                        <Copy className="w-5 h-5 text-white/20 group-hover:text-white/100 transition-colors" />
-                      )}
-                    </div>
-                  </motion.div>
-                ))}
-              </div>
+                    {loading ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
+                        <span>
+                          {image && !message.trim()
+                            ? "Reading screenshot..."
+                            : "Cooking mix..."}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-4 h-4 fill-current" />
+                        <span>
+                          {currentTool
+                            ? currentTool.ctaLabel
+                            : activeTab === "scenario"
+                            ? scenarioIntent === "starter"
+                              ? "Get Starters"
+                              : "Suggest What to Send"
+                            : "Cook Best Replies"}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </section>
 
-              <button 
-                onClick={() => { setResult(null); setMessage(""); clearImage(); }}
-                className="mx-auto flex items-center gap-2 text-white/20 hover:text-white transition-colors text-[9px] font-black uppercase tracking-[0.3em] py-8"
-              >
-                <RefreshCw className="w-3 h-3" />
-                Clear Protocol
-              </button>
-            </motion.section>
+              {/* Error Banner */}
+              {error && (
+                <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/25 text-red-300 text-sm font-medium text-center">
+                  {error}
+                </div>
+              )}
+
+              {/* Loading Skeleton (Spotify Tracklist Geometry) */}
+              {loading && (
+                <section className="flex flex-col gap-4 animate-pulse">
+                  <div className="flex items-center gap-4">
+                    <div className="w-20 h-20 rounded-lg bg-[#242424]" />
+                    <div className="flex flex-col gap-2 flex-1">
+                      <div className="h-3 w-28 bg-[#242424] rounded" />
+                      <div className="h-6 w-56 bg-[#242424] rounded" />
+                      <div className="h-3 w-72 max-w-full bg-[#242424] rounded" />
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <div
+                        key={n}
+                        className="h-16 rounded-lg bg-[#181818] border border-white/[0.04]"
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* RESULTS TRACKLIST */}
+              <AnimatePresence mode="wait">
+                {result && !loading && (
+                  <motion.section
+                    ref={resultsRef}
+                    key="results-mix"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                    className="flex flex-col gap-5"
+                  >
+                    {/* Spotify Playlist-Style Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-end gap-5 pt-2">
+                      {/* Custom Generative Mix Artwork */}
+                      <div
+                        className={`w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-gradient-to-br ${accent.coverBg} border ${accent.coverRing} shrink-0 p-3 flex flex-col justify-between shadow-lg`}
+                      >
+                        <div className="flex items-center justify-between text-white/80">
+                          <span className="text-[11px] font-bold tracking-wide uppercase">
+                            {result.tone}
+                          </span>
+                          {currentMode === "scenario" ? (
+                            <Compass className="w-4 h-4" />
+                          ) : (
+                            <MessageSquareText className="w-4 h-4" />
+                          )}
+                        </div>
+                        <div>
+                          <p className="font-display font-bold text-sm text-white leading-tight">
+                            {accent.label}
+                          </p>
+                          <p className="text-[11px] text-white/75 mt-0.5 tabular-nums">
+                            {result.replies.length} tracks
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+                        <p className="text-xs font-medium text-[#B3B3B3]">
+                          {currentMode === "scenario"
+                            ? scenarioIntent === "starter"
+                              ? "Conversation Starters"
+                              : "What to Send Now"
+                            : "Reply Mix"}{" "}
+                          · <span className="capitalize">{result.tone}</span> ·{" "}
+                          <span className="tabular-nums">
+                            {result.replies.length} options
+                          </span>
+                        </p>
+                        <h2 className="font-display font-bold text-2xl sm:text-3xl tracking-tight text-white">
+                          {result.contextAnalysis || "Ready to send"}
+                        </h2>
+                        {result.detectedText && (
+                          <p className="text-xs text-[#B3B3B3] mt-1 line-clamp-2">
+                            Read from screenshot: &ldquo;{result.detectedText}&rdquo;
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Tracklist Action Bar */}
+                    <div className="flex items-center justify-between gap-3 py-1 border-b border-white/10 pb-3">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => handleGenerate()}
+                          className="px-4 py-2 min-h-[40px] rounded-full bg-[#242424] hover:bg-[#2F2F2F] text-xs font-semibold text-white flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Shuffle className="w-3.5 h-3.5 text-[#1DB954]" />
+                          <span>New Mix</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextShort = !isShort;
+                            setIsShort(nextShort);
+                            handleGenerate(selectedTone, nextShort);
+                          }}
+                          className="px-4 py-2 min-h-[40px] rounded-full bg-transparent hover:bg-white/[0.06] border border-white/15 text-xs font-semibold text-[#E5E5E5] transition-colors whitespace-nowrap shrink-0"
+                        >
+                          {isShort ? "Expand Length" : "Make Shorter"}
+                        </button>
+                      </div>
+
+                      <span className="hidden sm:inline text-xs text-[#B3B3B3]">
+                        Click any line to copy
+                      </span>
+                    </div>
+
+                    {/* Track Rows */}
+                    <div className="flex flex-col">
+                      {result.replies.map((reply, idx) => {
+                        const saved = isLineSaved(reply);
+                        const hint = result.strategyLabels?.[idx];
+                        return (
+                          <div
+                            key={`${idx}-${reply.slice(0, 12)}`}
+                            onClick={() => copyToClipboard(reply, idx)}
+                            className="group flex items-center justify-between gap-4 px-3 py-3.5 min-h-[64px] rounded-lg hover:bg-white/[0.07] active:scale-[0.995] transition-all cursor-pointer"
+                          >
+                            <div className="flex items-start sm:items-center gap-4 min-w-0 flex-1">
+                              {/* Track Number -> Copy/Play Swap */}
+                              <div className="w-6 flex items-center justify-end shrink-0 pt-0.5 sm:pt-0">
+                                <span className="text-sm font-mono tabular-nums text-[#B3B3B3] group-hover:hidden">
+                                  {String(idx + 1).padStart(2, "0")}
+                                </span>
+                                <Copy className="w-4 h-4 text-[#1DB954] hidden group-hover:block" />
+                              </div>
+
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[15px] sm:text-base font-medium text-white leading-relaxed">
+                                  {reply}
+                                </p>
+                                <p className="text-xs text-[#B3B3B3] mt-1 tabular-nums">
+                                  {hint ? `${hint} · ` : ""}
+                                  {wordCount(reply)} words
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => toggleSaveLine(e, reply, hint)}
+                                className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/10 transition-colors ${
+                                  saved
+                                    ? "text-[#1DB954]"
+                                    : "text-[#B3B3B3] hover:text-white"
+                                }`}
+                                title={saved ? "Remove from saved" : "Save line"}
+                              >
+                                <Heart
+                                  className={`w-4 h-4 ${
+                                    saved ? "fill-[#1DB954]" : ""
+                                  }`}
+                                />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyToClipboard(reply, idx);
+                                }}
+                                className={`min-h-[40px] px-3.5 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                                  copiedIndex === idx
+                                    ? "bg-[#1DB954] text-black"
+                                    : "bg-[#242424] text-white hover:bg-[#323232]"
+                                }`}
+                              >
+                                {copiedIndex === idx ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5 text-[#B3B3B3]" />
+                                    <span className="hidden sm:inline">Copy</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </motion.section>
+                )}
+              </AnimatePresence>
+
+              {/* Tool-Specific Concise FAQ Section (SEO & User Help) */}
+              {currentTool && currentTool.faqs.length > 0 && (
+                <section className="pt-4 border-t border-white/[0.08] flex flex-col gap-4">
+                  <h2 className="font-display font-semibold text-base text-white">
+                    Quick Tips
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {currentTool.faqs.map((faq) => (
+                      <div
+                        key={faq.question}
+                        className="bg-[#181818] rounded-xl p-4 border border-white/[0.06] flex flex-col gap-1.5"
+                      >
+                        <h3 className="text-sm font-semibold text-white">
+                          {faq.question}
+                        </h3>
+                        <p className="text-xs text-[#B3B3B3] leading-relaxed">
+                          {faq.answer}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
           )}
-        </AnimatePresence>
+
+          {/* Secondary Compact Tools Strip + Attribution Footer */}
+          <footer className="mt-8 pt-5 border-t border-white/[0.06] flex flex-col gap-5 pb-4">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-2 text-xs text-[#8E8E8E]">
+              <span className="font-medium text-[#B3B3B3]">Quick tools:</span>
+              {TOOL_ROUTES.map((tool, idx) => {
+                const isActive = currentTool?.slug === tool.slug;
+                return (
+                  <React.Fragment key={tool.slug}>
+                    <a
+                      href={tool.slug}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigateToTool(tool);
+                      }}
+                      className={`transition-colors whitespace-nowrap hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#1DB954] rounded ${
+                        isActive
+                          ? "text-[#1DB954] font-medium"
+                          : "text-[#8E8E8E] hover:text-white"
+                      }`}
+                    >
+                      {tool.navLabel}
+                    </a>
+                    {idx < TOOL_ROUTES.length - 1 && (
+                      <span aria-hidden="true" className="text-white/15">
+                        ·
+                      </span>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+              {currentTool && (
+                <>
+                  <span aria-hidden="true" className="text-white/15">
+                    ·
+                  </span>
+                  <a
+                    href="/"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateToTool(null);
+                    }}
+                    className="text-white/70 hover:text-white transition-colors whitespace-nowrap hover:underline underline-offset-4"
+                  >
+                    Main Studio
+                  </a>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-center gap-1.5 text-xs text-[#8E8E8E] pt-1">
+              <span>Made with</span>
+              <Heart className="w-3.5 h-3.5 text-[#1DB954] fill-[#1DB954]" aria-label="love" />
+              <span>by</span>
+              <a
+                href="https://www.kumarharsh.in"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-white/80 hover:text-[#1DB954] transition-colors underline decoration-white/20 underline-offset-4"
+              >
+                Harsh
+              </a>
+            </div>
+          </footer>
+        </div>
       </main>
 
-      <footer className="mt-auto py-12 flex flex-col items-center gap-8 px-6 text-center">
-        <div className="flex flex-col items-center gap-4">
-          <div className="flex gap-4 items-center">
-            <div className="h-px w-8 bg-white/5" />
-            <Heart className="w-4 h-4 text-brand-primary fill-brand-primary animate-pulse" />
-            <div className="h-px w-8 bg-white/5" />
-          </div>
-        </div>
+      {/* Copied Toast Notification */}
+      <AnimatePresence>
+        {copiedBanner && (
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 16 }}
+            transition={{ duration: 0.16 }}
+            className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#1DB954] text-black text-xs font-bold shadow-xl flex items-center gap-2 max-w-[90vw]"
+          >
+            <Check className="w-4 h-4 shrink-0" />
+            <span className="truncate">Copied to clipboard</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-        <div className="flex flex-col items-center gap-4 text-white/30 text-xs">
-          <div className="flex items-center gap-1.5 hover:text-white transition-colors cursor-default">
-            <span>Made with precision by</span>
-            <a 
-              href="https://www.kumarharsh.in" 
-              target="_blank" 
-              rel="noopener noreferrer"
-              className="font-bold text-white hover:text-brand-primary transition-colors underline decoration-brand-primary/30 underline-offset-4"
-            >
-              Harsh
-            </a>
-          </div>
-        </div>
-      </footer>
+      {/* Mobile Bottom Navigation Bar (Strictly <= 15% viewport height with iOS safe area) */}
+      <nav
+        aria-label="Primary Navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 min-h-16 bg-black/95 backdrop-blur-md border-t border-white/10 grid grid-cols-3 items-center px-2 pb-[env(safe-area-inset-bottom)]"
+      >
+        <button
+          type="button"
+          onClick={() => switchTab("reply")}
+          className={`flex flex-col items-center justify-center h-full gap-1 transition-colors ${
+            !currentTool && activeTab === "reply" ? "text-[#1DB954]" : "text-[#B3B3B3]"
+          }`}
+        >
+          <MessageSquareText className="w-5 h-5" />
+          <span className="text-[11px] font-medium">Reply</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => switchTab("scenario")}
+          className={`flex flex-col items-center justify-center h-full gap-1 transition-colors ${
+            !currentTool && activeTab === "scenario" ? "text-[#1DB954]" : "text-[#B3B3B3]"
+          }`}
+        >
+          <Compass className="w-5 h-5" />
+          <span className="text-[11px] font-medium">Scenario</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => switchTab("library")}
+          className={`flex flex-col items-center justify-center h-full gap-1 transition-colors ${
+            !currentTool && activeTab === "library" ? "text-[#1DB954]" : "text-[#B3B3B3]"
+          }`}
+        >
+          <Library className="w-5 h-5" />
+          <span className="text-[11px] font-medium">
+            Saved ({savedLines.length})
+          </span>
+        </button>
+      </nav>
     </div>
   );
 }
