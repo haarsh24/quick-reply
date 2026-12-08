@@ -1,8 +1,9 @@
-import { generateMoodReplies } from "./moodreply-engine";
-import { generateScenarioSuggestions, type ScenarioIntent } from "./scenario-engine";
-
 export type AppMode = "reply" | "scenario";
-export type { ScenarioIntent };
+export type ScenarioIntent = "starter" | "next_move";
+
+// Shared with the API so the UI and the server agree on the limits.
+export const MAX_MESSAGE_CHARS = 4000;
+export const MAX_IMAGE_BASE64_CHARS = 4_000_000;
 
 export interface ReplyResponse {
   tone: string;
@@ -12,7 +13,7 @@ export interface ReplyResponse {
   detectedText?: string;
   mode?: AppMode;
   note?: string;
-  engine?: "gemini-ai" | "contextual-nlp" | "ocr-nlp";
+  engine?: "gemini-ai";
 }
 
 export const TONES = [
@@ -72,13 +73,17 @@ export const SCENARIO_PRESETS = [
   },
 ];
 
+const GENERIC_ERROR = "Couldn't generate replies. Please try again.";
+const REQUEST_TIMEOUT_MS = 30_000;
+
 export async function generateReplies(
   message: string,
   tone: string,
   isShort: boolean = false,
   imageData?: { data: string; mimeType: string },
   mode: AppMode = "reply",
-  intent: ScenarioIntent = "starter"
+  intent: ScenarioIntent = "starter",
+  exclude: string[] = []
 ): Promise<ReplyResponse> {
   if (!message.trim() && !imageData) {
     throw new Error(
@@ -88,27 +93,25 @@ export async function generateReplies(
     );
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let res: Response;
+  let data: any;
   try {
-    const res = await fetch("/api/generate-replies", {
+    res = await fetch("/api/generate-replies", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, tone, isShort, imageData, mode, intent }),
+      body: JSON.stringify({ message, tone, isShort, imageData, mode, intent, exclude }),
+      signal: controller.signal,
     });
-
-    if (res.ok) {
-      const data = await res.json();
-      if (data.replies && Array.isArray(data.replies) && data.replies.length > 0) {
-        return data as ReplyResponse;
-      }
-    }
+    data = await res.json().catch(() => null);
   } catch {
-    // Fallback to local engine if network fails
+    throw new Error("Couldn't reach Reply Bro. Check your connection and try again.");
+  } finally {
+    clearTimeout(timer);
   }
 
-  if (mode === "scenario") {
-    return generateScenarioSuggestions(message.trim(), intent, tone, isShort);
-  }
-
-  const fallbackInput = message.trim() || (imageData ? "conversation screenshot" : "hey");
-  return generateMoodReplies(fallbackInput, tone, isShort);
+  if (!res.ok) throw new Error(data?.error || GENERIC_ERROR);
+  if (!Array.isArray(data?.replies) || data.replies.length === 0) throw new Error(GENERIC_ERROR);
+  return data as ReplyResponse;
 }

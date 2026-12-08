@@ -1,3 +1,5 @@
+import { MAX_IMAGE_BASE64_CHARS } from "./gemini.ts";
+
 export interface ProcessedImage {
   data: string;
   mimeType: string;
@@ -95,54 +97,64 @@ export async function prepareScreenshotImage(file: File): Promise<ProcessedImage
 
   const rawBase64 = dataUrl.slice(commaIdx + 1);
   const originalMime = file.type || "image/png";
+  const unreadable = "That image couldn't be opened. Try a PNG, JPG or WebP screenshot.";
 
-  // Keep small PNG/JPEG files untouched to preserve sharpest OCR text edges
-  if (file.size <= 900 * 1024 && (originalMime === "image/png" || originalMime === "image/jpeg")) {
-    return { data: rawBase64, mimeType: originalMime };
-  }
-
+  // Decode first, so a broken file is rejected here instead of showing as ready
+  let img: HTMLImageElement;
   try {
-    const img = await loadImageElement(dataUrl);
-    const maxDim = 1400;
-    let { naturalWidth: width, naturalHeight: height } = img;
-
-    if (!width || !height) {
-      return { data: rawBase64, mimeType: originalMime };
-    }
-
-    if (width > maxDim || height > maxDim) {
-      const ratio = Math.min(maxDim / width, maxDim / height);
-      width = Math.round(width * ratio);
-      height = Math.round(height * ratio);
-    }
-
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      return { data: rawBase64, mimeType: originalMime };
-    }
-
-    // Fill white background before drawing so transparent PNGs convert cleanly for OCR
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
-
-    const outMime = originalMime === "image/png" && file.size <= 1.8 * 1024 * 1024
-      ? "image/png"
-      : "image/jpeg";
-    const compressedUrl = canvas.toDataURL(outMime, 0.88);
-    const outComma = compressedUrl.indexOf(",");
-    if (outComma !== -1) {
-      return {
-        data: compressedUrl.slice(outComma + 1),
-        mimeType: outMime,
-      };
-    }
+    img = await loadImageElement(dataUrl);
   } catch {
-    // Fallback to raw image if browser cannot decode via Canvas
+    throw new Error(unreadable);
   }
 
-  return { data: rawBase64, mimeType: originalMime };
+  const asOriginal = (): ProcessedImage => {
+    if (!["image/png", "image/jpeg", "image/webp"].includes(originalMime)) {
+      throw new Error(unreadable);
+    }
+    return withinLimit({ data: rawBase64, mimeType: originalMime });
+  };
+
+  // Keep small PNG/JPEG files untouched to preserve sharp text edges
+  if (file.size <= 900 * 1024 && (originalMime === "image/png" || originalMime === "image/jpeg")) {
+    return asOriginal();
+  }
+
+  const maxDim = 1400;
+  let { naturalWidth: width, naturalHeight: height } = img;
+  if (!width || !height) return asOriginal();
+
+  if (width > maxDim || height > maxDim) {
+    const ratio = Math.min(maxDim / width, maxDim / height);
+    width = Math.round(width * ratio);
+    height = Math.round(height * ratio);
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return asOriginal();
+
+  // Fill white background before drawing so transparent PNGs convert cleanly
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  const encode = (mimeType: string): ProcessedImage => {
+    const url = canvas.toDataURL(mimeType, 0.88);
+    return { data: url.slice(url.indexOf(",") + 1), mimeType };
+  };
+
+  if (originalMime === "image/png" && file.size <= 1.8 * 1024 * 1024) {
+    const png = encode("image/png");
+    if (png.data.length <= MAX_IMAGE_BASE64_CHARS) return png;
+  }
+  return withinLimit(encode("image/jpeg"));
+}
+
+function withinLimit(image: ProcessedImage): ProcessedImage {
+  if (image.data.length > MAX_IMAGE_BASE64_CHARS) {
+    throw new Error("That screenshot is too large. Try cropping it.");
+  }
+  return image;
 }

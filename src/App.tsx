@@ -24,6 +24,7 @@ import {
   TONES,
   SCENARIO_PRESETS,
   generateReplies,
+  MAX_MESSAGE_CHARS,
   type ReplyResponse,
   type AppMode,
   type ScenarioIntent,
@@ -124,6 +125,52 @@ const VIBE_ACCENTS: Record<
   },
 };
 
+interface Draft {
+  message: string;
+  image: string | null;
+  imageMimeType: string | null;
+}
+
+const EMPTY_DRAFT: Draft = { message: "", image: null, imageMimeType: null };
+
+/** Destructive button that needs a second tap within a few seconds. */
+function ConfirmButton({
+  label,
+  icon,
+  onConfirm,
+  className,
+  title,
+}: {
+  label: string;
+  icon?: React.ReactNode;
+  onConfirm: () => void;
+  className: string;
+  title?: string;
+}) {
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+
+  return (
+    <button
+      type="button"
+      title={title}
+      className={`${className} ${armed ? "!text-red-300" : ""}`}
+      onClick={() => {
+        setArmed(!armed);
+        if (armed) onConfirm();
+      }}
+    >
+      {icon}
+      <span aria-live="polite">{armed ? "Tap again to clear" : label}</span>
+    </button>
+  );
+}
+
 const STORAGE_SAVED_KEY = "replybro_saved_lines_v1";
 const STORAGE_HISTORY_KEY = "replybro_recent_sessions_v1";
 
@@ -172,6 +219,10 @@ export default function App() {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingText, setEditingText] = useState("");
   const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+  // Message that produced the visible results, to flag results that are out of date
+  const [resultMessage, setResultMessage] = useState("");
+  // Error text of the last failed generation; only that error offers "Try again"
+  const [retryableError, setRetryableError] = useState<string | null>(null);
 
   const [savedLines, setSavedLines] = useState<SavedLine[]>(() => {
     try {
@@ -195,11 +246,40 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const mainStageRef = useRef<HTMLElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const requestRef = useRef(0);
+  // Reply and Scenario each keep their own draft; this holds the one not on screen
+  const draftsRef = useRef<Record<AppMode, Draft>>({
+    reply: EMPTY_DRAFT,
+    scenario: EMPTY_DRAFT,
+  });
+  const draftModeRef = useRef<AppMode>(initialTool ? initialTool.mode : "reply");
+
+  /** Ignore the response of any request still in flight. */
+  const cancelPending = () => {
+    requestRef.current += 1;
+    setLoading(false);
+  };
+
+  const activateDraft = (mode: AppMode) => {
+    if (mode === draftModeRef.current) return;
+    cancelPending();
+    draftsRef.current[draftModeRef.current] = { message, image, imageMimeType };
+    const next = draftsRef.current[mode];
+    setMessage(next.message);
+    setImage(next.image);
+    setImageMimeType(next.imageMimeType);
+    draftModeRef.current = mode;
+  };
+  const activateDraftRef = useRef(activateDraft);
+  activateDraftRef.current = activateDraft;
 
   // Sync browser back/forward navigation
   useEffect(() => {
     const handlePopState = () => {
       const matched = findToolByPath(window.location.pathname);
+      cancelPending();
+      activateDraftRef.current(matched ? matched.mode : "reply");
       setCurrentTool(matched);
       if (matched) {
         setActiveTab(matched.mode);
@@ -306,6 +386,7 @@ export default function App() {
   const accent = VIBE_ACCENTS[selectedTone] || VIBE_ACCENTS.rizz;
 
   const processImageFile = useCallback(async (file: File) => {
+    cancelPending();
     setResult(null);
     setError(null);
     try {
@@ -319,6 +400,8 @@ export default function App() {
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset so the same file can be picked again
+    e.target.value = "";
     if (file) {
       void processImageFile(file);
     }
@@ -361,6 +444,7 @@ export default function App() {
   };
 
   const clearImage = () => {
+    cancelPending();
     setImage(null);
     setImageMimeType(null);
     setResult(null);
@@ -369,12 +453,14 @@ export default function App() {
   };
 
   const handleClearText = () => {
+    cancelPending();
     setMessage("");
     setResult(null);
     setError(null);
   };
 
   const handleClearAll = () => {
+    cancelPending();
     setMessage("");
     setImage(null);
     setImageMimeType(null);
@@ -396,8 +482,10 @@ export default function App() {
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, "", targetPath);
     }
+    cancelPending();
     setCurrentTool(tool);
     if (tool) {
+      activateDraft(tool.mode);
       setActiveTab(tool.mode);
       setScenarioIntent(tool.intent);
       setSelectedTone(tool.defaultTone);
@@ -420,6 +508,7 @@ export default function App() {
     if (tab !== activeTab || currentTool) {
       setError(null);
       if (tab !== "library") {
+        activateDraft(tab);
         setResult(null);
       }
       setActiveTab(tab);
@@ -431,6 +520,8 @@ export default function App() {
       window.history.pushState({}, "", "/");
       setCurrentTool(null);
     }
+    cancelPending();
+    activateDraft("scenario");
     setActiveTab("scenario");
     setScenarioIntent(preset.intent);
     setSelectedTone(preset.tone);
@@ -440,6 +531,7 @@ export default function App() {
   };
 
   const applyToolExample = (example: ToolExample) => {
+    cancelPending();
     setMessage(example.text);
     if (example.tone) {
       setSelectedTone(example.tone);
@@ -448,7 +540,11 @@ export default function App() {
     setError(null);
   };
 
-  const handleGenerate = async (overrideTone?: string, overrideShort?: boolean) => {
+  const handleGenerate = async (
+    overrideTone?: string,
+    overrideShort?: boolean,
+    exclude: string[] = []
+  ) => {
     const toneToUse = overrideTone || selectedTone;
     const shortToUse = overrideShort !== undefined ? overrideShort : isShort;
 
@@ -461,11 +557,13 @@ export default function App() {
       return;
     }
 
-    setResult(null);
+    // Keep the current results until new ones arrive, so a failed retry loses nothing
+    const requestId = ++requestRef.current;
     setEditingIndex(null);
     setEditingText("");
     setLoading(true);
     setError(null);
+    setRetryableError(null);
 
     try {
       const imageData =
@@ -476,9 +574,12 @@ export default function App() {
         shortToUse,
         imageData,
         currentMode,
-        scenarioIntent
+        scenarioIntent,
+        exclude
       );
+      if (requestId !== requestRef.current) return;
       setResult(data);
+      setResultMessage(message.trim());
 
       const sessionTitle =
         message.trim().slice(0, 48) ||
@@ -521,9 +622,15 @@ export default function App() {
         }
       }, 80);
     } catch (err: any) {
-      setError(err?.message || "Something went wrong generating suggestions.");
+      if (requestId !== requestRef.current) return;
+      const text = err?.message || "Something went wrong generating suggestions.";
+      setError(text);
+      setRetryableError(text);
+      setTimeout(() => {
+        errorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 80);
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
   };
 
@@ -580,6 +687,9 @@ export default function App() {
       window.history.pushState({}, "", "/");
       setCurrentTool(null);
     }
+    cancelPending();
+    activateDraft(session.mode);
+    setResultMessage(session.message);
     setActiveTab(session.mode);
     setScenarioIntent(session.intent);
     setSelectedTone(session.tone);
@@ -608,7 +718,8 @@ export default function App() {
       setTimeout(() => setClipboardHint(null), 3000);
       return;
     }
-    setMessage(text);
+    cancelPending();
+    setMessage(text.slice(0, MAX_MESSAGE_CHARS));
     setResult(null);
     setError(null);
   };
@@ -759,14 +870,12 @@ export default function App() {
           <div className="px-4 pt-4 pb-2 flex items-center justify-between border-b border-white/[0.06]">
             <h2 className="text-sm font-semibold text-[#B3B3B3]">Recent Mixes</h2>
             {recentSessions.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setRecentSessions([])}
-                className="text-xs text-[#B3B3B3] hover:text-white transition-colors min-h-[32px] px-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+              <ConfirmButton
+                label="Clear"
                 title="Clear recent history"
-              >
-                Clear
-              </button>
+                onConfirm={() => setRecentSessions([])}
+                className="text-xs text-[#B3B3B3] hover:text-white transition-colors min-h-[32px] px-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+              />
             )}
           </div>
 
@@ -970,7 +1079,7 @@ export default function App() {
                 </button>
               </div>
 
-              {libraryTab === "recent" ? (
+              {libraryTab === "recent" && (
                 <div className="flex flex-col gap-4 lg:hidden">
                   <div className="flex items-end justify-between gap-4 border-b border-white/10 pb-4">
                     <div>
@@ -983,14 +1092,12 @@ export default function App() {
                       </p>
                     </div>
                     {recentSessions.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setRecentSessions([])}
+                      <ConfirmButton
+                        label="Clear Recent"
+                        icon={<Trash2 className="w-3.5 h-3.5" />}
+                        onConfirm={() => setRecentSessions([])}
                         className="px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold text-[#B3B3B3] hover:text-white hover:bg-white/[0.08] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Clear Recent</span>
-                      </button>
+                      />
                     )}
                   </div>
 
@@ -1047,8 +1154,11 @@ export default function App() {
                     </div>
                   )}
                 </div>
-              ) : (
-                <>
+              )}
+
+              <div
+                className={`${libraryTab === "recent" ? "hidden lg:flex" : "flex"} flex-col gap-5`}
+              >
                   <div className="flex items-end justify-between gap-4 border-b border-white/10 pb-4">
                     <div>
                       <p className="text-xs font-medium text-[#B3B3B3]">
@@ -1061,14 +1171,12 @@ export default function App() {
                       </p>
                     </div>
                     {savedLines.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setSavedLines([])}
+                      <ConfirmButton
+                        label="Clear Saved"
+                        icon={<Trash2 className="w-3.5 h-3.5" />}
+                        onConfirm={() => setSavedLines([])}
                         className="px-3.5 py-2 min-h-[40px] rounded-full text-xs font-semibold text-[#B3B3B3] hover:text-white hover:bg-white/[0.08] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Clear Saved</span>
-                      </button>
+                      />
                     )}
                   </div>
 
@@ -1164,8 +1272,7 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                </>
-              )}
+              </div>
             </section>
           ) : (
             <div
@@ -1307,6 +1414,7 @@ export default function App() {
                     onKeyDown={handleKeyDown}
                     onFocus={() => setIsInputFocused(true)}
                     onBlur={() => setIsInputFocused(false)}
+                    maxLength={MAX_MESSAGE_CHARS}
                     placeholder={
                       currentTool
                         ? currentTool.placeholder
@@ -1317,6 +1425,12 @@ export default function App() {
                     rows={3}
                     className="w-full min-h-[92px] sm:min-h-[116px] bg-[#121212] border border-white/[0.08] focus:border-[#1DB954]/70 rounded-xl p-3.5 sm:p-4 text-base text-white placeholder:text-white/30 resize-y outline-none transition-colors leading-relaxed appearance-none"
                   />
+
+                  {message.length >= MAX_MESSAGE_CHARS && (
+                    <p className="text-xs text-amber-300">
+                      {MAX_MESSAGE_CHARS.toLocaleString()} character limit reached. Longer text is cut off.
+                    </p>
+                  )}
 
                   {/* Screenshot & Paste Action Row */}
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1475,8 +1589,21 @@ export default function App() {
 
               {/* Error Banner */}
               {error && (
-                <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/25 text-red-300 text-sm font-medium text-center">
-                  {error}
+                <div
+                  ref={errorRef}
+                  role="alert"
+                  className="p-4 rounded-xl bg-red-500/10 border border-red-500/25 text-red-300 text-sm font-medium text-center flex flex-col items-center gap-3"
+                >
+                  <span>{error}</span>
+                  {error === retryableError && (
+                    <button
+                      type="button"
+                      onClick={() => handleGenerate(undefined, undefined, result?.replies)}
+                      className="px-4 py-2 min-h-[40px] rounded-full bg-white text-black text-xs font-bold"
+                    >
+                      Try again
+                    </button>
+                  )}
                 </div>
               )}
               </div>
@@ -1579,12 +1706,18 @@ export default function App() {
                       </div>
                     </div>
 
+                    {resultMessage !== message.trim() && (
+                      <p className="text-xs text-amber-300">
+                        These replies are for your earlier message. Generate again to update them.
+                      </p>
+                    )}
+
                     {/* Tracklist Action Bar */}
                     <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 pb-3">
                       <div className="flex items-center gap-2 sm:gap-3">
                         <button
                           type="button"
-                          onClick={() => handleGenerate()}
+                          onClick={() => handleGenerate(undefined, undefined, result.replies)}
                           className="px-4 py-2 min-h-[42px] sm:min-h-[40px] rounded-full bg-[#242424] hover:bg-[#2F2F2F] text-xs font-semibold text-white flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
                         >
                           <Shuffle className="w-3.5 h-3.5 text-[#1DB954]" />
@@ -1885,7 +2018,7 @@ export default function App() {
 
           {/* Secondary Compact Tools Strip + Attribution Footer */}
           <footer className="mt-8 pt-5 border-t border-white/[0.06] flex flex-col gap-5 pb-4">
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-2 text-xs text-[#8E8E8E]">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-0 sm:gap-y-2 text-xs text-[#8E8E8E]">
               <span className="font-medium text-[#B3B3B3]">Quick tools:</span>
               {PRIMARY_QUICK_TOOLS.map((tool, idx) => {
                 const isActive = currentTool?.slug === tool.slug;
@@ -1897,7 +2030,7 @@ export default function App() {
                         e.preventDefault();
                         navigateToTool(tool);
                       }}
-                      className={`transition-colors whitespace-nowrap hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#1DB954] rounded ${
+                      className={`inline-flex items-center min-h-[40px] sm:min-h-0 transition-colors whitespace-nowrap hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#1DB954] rounded ${
                         isActive
                           ? "text-[#1DB954] font-medium"
                           : "text-[#8E8E8E] hover:text-white"
@@ -1924,7 +2057,7 @@ export default function App() {
                       e.preventDefault();
                       navigateToTool(null);
                     }}
-                    className="text-white/70 hover:text-white transition-colors whitespace-nowrap hover:underline underline-offset-4"
+                    className="inline-flex items-center min-h-[40px] sm:min-h-0 text-white/70 hover:text-white transition-colors whitespace-nowrap hover:underline underline-offset-4"
                   >
                     Main Studio
                   </a>
@@ -1941,7 +2074,7 @@ export default function App() {
                   href="https://www.kumarharsh.in"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="font-semibold text-white/80 hover:text-[#1DB954] transition-colors underline decoration-white/20 underline-offset-4"
+                  className="inline-flex items-center min-h-[40px] sm:min-h-0 font-semibold text-white/80 hover:text-[#1DB954] transition-colors underline decoration-white/20 underline-offset-4"
                 >
                   Harsh
                 </a>
@@ -1972,7 +2105,7 @@ export default function App() {
                     }, 2400);
                   }
                 }}
-                className="inline-flex items-center gap-1 text-[#8E8E8E] hover:text-white transition-colors"
+                className="inline-flex items-center min-h-[40px] sm:min-h-0 gap-1 text-[#8E8E8E] hover:text-white transition-colors"
               >
                 <Share2 className="w-3 h-3" />
                 <span>Share</span>
