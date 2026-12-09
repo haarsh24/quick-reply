@@ -74,7 +74,8 @@ export const SCENARIO_PRESETS = [
 ];
 
 const GENERIC_ERROR = "Couldn't generate replies. Please try again.";
-const REQUEST_TIMEOUT_MS = 30_000;
+// Longer than the server's own time budget, so a slow model can fall back to another.
+const REQUEST_TIMEOUT_MS = 50_000;
 
 export async function generateReplies(
   message: string,
@@ -106,6 +107,7 @@ export async function generateReplies(
     });
     data = await res.json().catch(() => null);
   } catch {
+    if (controller.signal.aborted) throw new Error("That's taking too long. Please try again.");
     throw new Error("Couldn't reach Reply Bro. Check your connection and try again.");
   } finally {
     clearTimeout(timer);
