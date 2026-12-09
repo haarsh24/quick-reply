@@ -22,3 +22,24 @@ test('a network failure is an error', async () => {
   }) as typeof fetch;
   await assert.rejects(generateReplies('hi', 'rizz'), /connection/i);
 });
+
+test('waits long enough for a model fallback, then says it took too long', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let aborted = false;
+  globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      init!.signal!.addEventListener('abort', () => {
+        aborted = true;
+        reject(new DOMException('aborted', 'AbortError'));
+      });
+    })) as typeof fetch;
+
+  const pending = generateReplies('hi', 'rizz').catch((e: Error) => e);
+  t.mock.timers.tick(40_000);
+  await Promise.resolve();
+  assert.equal(aborted, false, 'should still be waiting after 40s');
+  t.mock.timers.tick(15_000);
+  const error = (await pending) as Error;
+  assert.equal(aborted, true);
+  assert.match(error.message, /too long/i);
+});

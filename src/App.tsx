@@ -41,6 +41,7 @@ import {
   readClipboardTextSafely,
   prepareScreenshotImage,
 } from "./lib/browser-utils.ts";
+import { formatWordCount } from "./lib/text-utils.ts";
 
 type ActiveTab = "reply" | "scenario" | "library";
 
@@ -174,11 +175,6 @@ function ConfirmButton({
 const STORAGE_SAVED_KEY = "replybro_saved_lines_v1";
 const STORAGE_HISTORY_KEY = "replybro_recent_sessions_v1";
 
-function wordCount(str: string): number {
-  const words = str.trim().split(/\s+/).filter(Boolean);
-  return words.length;
-}
-
 const DEFAULT_SEO_TITLE = "Reply Bro – AI Text Reply & Conversation Starter Generator";
 const DEFAULT_SEO_DESC =
   "Get instant text replies from messages or chat screenshots, plus custom conversation starters and next moves for any scenario.";
@@ -253,6 +249,8 @@ export default function App() {
     reply: EMPTY_DRAFT,
     scenario: EMPTY_DRAFT,
   });
+  /** The Recent Mixes entry that the replies on screen belong to. */
+  const currentSessionIdRef = useRef<string | null>(null);
   const draftModeRef = useRef<AppMode>(initialTool ? initialTool.mode : "reply");
 
   /** Ignore the response of any request still in flight. */
@@ -508,8 +506,10 @@ export default function App() {
     if (tab !== activeTab || currentTool) {
       setError(null);
       if (tab !== "library") {
+        // Coming back from Saved Lines to the same screen keeps its replies.
+        const returningToSameScreen = activeTab === "library" && !currentTool && tab === draftModeRef.current;
         activateDraft(tab);
-        setResult(null);
+        if (!returningToSameScreen) setResult(null);
       }
       setActiveTab(tab);
     }
@@ -599,6 +599,7 @@ export default function App() {
         createdAt: Date.now(),
       };
 
+      currentSessionIdRef.current = newSession.id;
       setRecentSessions((prev) => {
         const filtered = prev.filter(
           (s) =>
@@ -698,6 +699,7 @@ export default function App() {
     setImage(null);
     setImageMimeType(null);
     setResult(session.result);
+    currentSessionIdRef.current = session.id;
     setEditingIndex(null);
     setEditingText("");
     setError(null);
@@ -750,7 +752,12 @@ export default function App() {
     const updatedReplies = result.replies.map((r, i) =>
       i === editingIndex ? trimmed : r
     );
-    setResult({ ...result, replies: updatedReplies });
+    const updatedResult = { ...result, replies: updatedReplies };
+    setResult(updatedResult);
+    const sessionId = currentSessionIdRef.current;
+    if (sessionId) {
+      setRecentSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, result: updatedResult } : s)));
+    }
     const targetIdx = editingIndex;
     setEditingIndex(null);
     setEditingText("");
@@ -952,7 +959,8 @@ export default function App() {
                   className="min-h-[40px] px-3 rounded-full bg-black/50 hover:bg-white/10 text-xs font-semibold text-[#E5E5E5] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
                 >
                   <ChevronLeft className="w-4 h-4" />
-                  <span>Main Studio</span>
+                  <span className="hidden sm:inline">Main Studio</span>
+                  <span className="sr-only sm:hidden">Main Studio</span>
                 </button>
               ) : (
                 <div className="lg:hidden w-8 h-8 rounded-full bg-[#1DB954] flex items-center justify-center shrink-0">
@@ -960,7 +968,7 @@ export default function App() {
                 </div>
               )}
 
-              <h1 className="font-display font-bold text-xl sm:text-2xl tracking-tight text-white truncate">
+              <h1 className="font-display font-bold text-lg sm:text-2xl leading-tight tracking-tight text-white line-clamp-2 sm:line-clamp-1">
                 {currentTool
                   ? currentTool.headline
                   : activeTab === "reply"
@@ -1329,6 +1337,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
+                              cancelPending();
                               setScenarioIntent("starter");
                               setResult(null);
                             }}
@@ -1343,6 +1352,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
+                              cancelPending();
                               setScenarioIntent("next_move");
                               setResult(null);
                             }}
@@ -1398,7 +1408,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleClearText}
-                        className="text-xs font-medium text-[#B3B3B3] hover:text-white px-2 py-1 rounded hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
+                        className="text-xs font-medium text-[#B3B3B3] hover:text-white px-3 py-1 min-h-[36px] sm:min-h-0 sm:px-2 rounded hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
                       >
                         Clear text
                       </button>
@@ -1833,7 +1843,7 @@ export default function App() {
                                         {String(idx + 1).padStart(2, "0")} ·{" "}
                                       </span>
                                       {hint ? `${hint} · ` : ""}
-                                      {wordCount(reply)} words
+                                      {formatWordCount(reply)}
                                     </p>
                                   </>
                                 )}
