@@ -206,6 +206,45 @@ test('still tries a model when all of them are cooling down', async () => {
   assert.equal(calls.length >= 1, true);
 });
 
+test('retries recently overloaded models as a last resort instead of giving up', async () => {
+  const t = 1_000_000;
+  const { d, calls } = deps({
+    models: ['m1', 'm2', 'm3', 'm4'],
+    now: () => t,
+    // m3 and m4 failed with an overload a moment ago, m4 a little later than m3.
+    cooldown: new Map([
+      ['m3', { until: t + 5_000, kind: 'busy' as const }],
+      ['m4', { until: t + 15_000, kind: 'busy' as const }],
+    ]),
+    callModel: async (r) => {
+      calls.push(r);
+      if (r.model === 'm1' || r.model === 'm2') throw Object.assign(new Error('high demand'), { status: 503 });
+      return GOOD;
+    },
+  });
+  const out = await handleGenerate(body, 'ip', d);
+  assert.equal(out.status, 200);
+  assert.deepEqual(calls.map((c) => c.model), ['m1', 'm2', 'm3'], 'ready models first, then the one that recovers soonest');
+});
+
+test('does not hammer a model that is out of quota or unavailable as a last resort', async () => {
+  const t = 1_000_000;
+  const { d, calls } = deps({
+    models: ['m1', 'm2', 'm3', 'm4'],
+    now: () => t,
+    cooldown: new Map([
+      ['m3', { until: t + 600_000, kind: 'quota' as const }],
+      ['m4', { until: t + 600_000, kind: 'unavailable' as const }],
+    ]),
+    callModel: async (r) => {
+      calls.push(r);
+      throw Object.assign(new Error('high demand'), { status: 503 });
+    },
+  });
+  assert.equal((await handleGenerate(body, 'ip', d)).status, 502);
+  assert.deepEqual(calls.map((c) => c.model), ['m1', 'm2']);
+});
+
 test('stops trying more models once the overall time budget is spent', async () => {
   let t = 0;
   const { d, calls } = deps({
