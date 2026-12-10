@@ -263,11 +263,15 @@ export async function handleGenerate(input: unknown, clientKey: string, deps: Ge
   const startedAt = now();
   const perAttempt = image ? IMAGE_TIMEOUT_MS : TEXT_TIMEOUT_MS;
 
-  // Leave models that just failed alone, unless that would leave nothing to try.
+  // Try models that are not cooling down first. A cooldown after an overload is only a hint,
+  // so if every ready model fails, retry the recently overloaded ones (soonest to recover first)
+  // before giving up. Models that are out of quota or unavailable are left alone.
   const ready = models.filter((m) => (cooldown.get(m)?.until ?? 0) <= startedAt);
-  const order = ready.length
-    ? ready
-    : [[...models].sort((a, b) => (cooldown.get(a)?.until ?? 0) - (cooldown.get(b)?.until ?? 0))[0]];
+  const cooling = models
+    .filter((m) => !ready.includes(m))
+    .sort((a, b) => (cooldown.get(a)?.until ?? 0) - (cooldown.get(b)?.until ?? 0));
+  const lastResort = cooling.filter((m) => cooldown.get(m)?.kind === 'busy');
+  const order = ready.length || lastResort.length ? [...ready, ...lastResort] : [cooling[0]];
 
   const failures: FailureKind[] = [];
   for (const model of order) {
